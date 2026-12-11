@@ -364,7 +364,9 @@ class Picker:
     def _bar_ocr(self, img) -> list:
         """只 OCR 底栏（キャンセル / 決定 / 編成詳細 都在 PICKER_BAR_TOP 以下）：比整屏 OCR 快约 4 倍。"""
         if img is not None and getattr(img, "shape", None) and img.shape[0] > PICKER_BAR_TOP:
-            return self.ocr(img[PICKER_BAR_TOP:])
+            from hiro.vision.localify_text import localized_screen_boxes
+
+            return localized_screen_boxes(self.ocr(img[PICKER_BAR_TOP:]), y_offset=PICKER_BAR_TOP)
         return self.ocr(img)
 
     def _bar_matches_open(self, img) -> bool:
@@ -469,7 +471,9 @@ class Picker:
     def _detail_ocr(self, img) -> list:
         """只 OCR 画面上半部分（详情栏和页码「1/2」都在 DETAIL_OCR_BOTTOM 以上）：整屏 OCR 约 0.38 秒，读一格要好几次。
         选择页还开着没有的核对在点格子 / 翻页 / 读完时只看底栏（_bar_ocr + 同页像素复用）。"""
-        return self.ocr(img[:DETAIL_OCR_BOTTOM])
+        from hiro.vision.localify_text import localized_screen_boxes
+
+        return localized_screen_boxes(self.ocr(img[:DETAIL_OCR_BOTTOM]))
 
     def to_page(self, page: int, *, img=None, boxes=None) -> tuple[np.ndarray, list]:
         """详情栏翻到第 page 页（1 / 2）。每次点翻页箭头前核对还在选择页、并且认出了页码（认不出页码就不盲点，等一下重读）。

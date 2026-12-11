@@ -57,20 +57,24 @@ def _gacha_title(f, pool: str):
     """池的标题（OCR 常把「ガシャ」读成「ガシヤ」）。"""
     for t in f.texts:
         x = t.text.replace("ヤ", "ャ")
-        if POOLS[pool] + "ガシャ" in x and t.rect.center.x < 400:
+        if t.rect.center.x < 400 and (POOLS[pool] + "ガシャ" in x or nav.localized_prefix(t.text, f"gacha_{pool}")):
             return t
     return None
+
+
+def at_gacha(f) -> bool:
+    return text_at(f, "コインガシャ", y_max=80) is not None or nav.localized_label(f, "gacha_title") is not None
 
 
 def goto_coin_gacha(rt) -> bool:
     nav.goto_home(rt)
 
     def step(f):
-        if text_at(f, "コインガシャ", y_max=80) is not None:
+        if at_gacha(f):
             return True
-        if (t := text_at(f, "コインガシャ", y_min=760, y_max=880)) is not None and text_at(
-            f, "ショップ", y_max=80
-        ) is not None:
+        if (
+            t := text_at(f, "コインガシャ", y_min=760, y_max=880) or nav.localized_label(f, "gacha_entry")
+        ) is not None and (text_at(f, "ショップ", y_max=80) is not None or nav.localized_label(f, "shop_title")):
             rt.device.tap(*t.rect.center)
             rt.sleep(2.5)
             return None
@@ -134,11 +138,7 @@ def _cancel(rt, f) -> None:
 
         # 回到扭蛋列表：顶上「コインガシャ」、没有確認框、没有キャンセル，连着两帧（一帧漏读标题不算，CodeRabbit #122）
         def back(g, streak=streak) -> bool:
-            ok = (
-                text_at(g, "コインガシャ", y_max=80) is not None
-                and text_at(g, "コインガシャ確認") is None
-                and text_at(g, "キャンセル", y_min=1080) is None
-            )
+            ok = at_gacha(g) and text_at(g, "コインガシャ確認") is None and text_at(g, "キャンセル", y_min=1080) is None
             streak[0] = streak[0] + 1 if ok else 0
             return streak[0] >= 2
 
@@ -165,20 +165,29 @@ _state = {
 
 def draw(rt, pool: str, times: int) -> int:
     """抽 times 次（币不够就抽能抽的），返回实际抽了几次。没找到池 / 确认框没弹记进 _state["missed"]（不算币不够）。"""
-    _, title = find_pool(rt, pool)
+    f, title = find_pool(rt, pool)
     if title is None:
         logger.info("没找到%s扭蛋", NAMES[pool])
         _state["missed"].append(pool)
         return 0
     _state["dialog"] = True
-    rt.device.tap(360, title.rect.center.y + 80)  # 标题下面的「引く」
+    # 每个池都有一个按钮，只接收本池标题下方的命中。
+    draw_label = nav.localized_label(f, "gacha_draw", y_min=title.rect.center.y + 45, y_max=title.rect.center.y + 145)
+    if draw_label is None and nav.localized_prefix(title.text, f"gacha_{pool}"):
+        _state["dialog"] = False
+        _state["missed"].append(pool)
+        return 0
+    if draw_label is not None:
+        rt.device.tap(*draw_label.rect.center)
+    else:
+        rt.device.tap(360, title.rect.center.y + 80)  # 日文原布局
     ok, g = rt.wait_until(lambda f: text_at(f, "コインガシャ確認") is not None, 6.0, every=0.5)
     if not ok:
         _state["missed"].append(pool)
         f = common.frame(rt)
         if text_at(f, "コインガシャ確認") is not None or text_at(f, "キャンセル", y_min=1080) is not None:
             _cancel(rt, f)  # 晚弹出来了（或标题漏读、按钮还在）：关掉，别留给下一个池（CodeRabbit #122 / #138）
-        elif text_at(f, "コインガシャ", y_max=80) is None:  # 也认不出扭蛋列表：可能框开着只是字没读到，停下
+        elif not at_gacha(f):  # 也认不出扭蛋列表：可能框开着只是字没读到，停下
             raise common.DialogStuck("硬币扭蛋：点了「引く」以后认不出画面，日常停下，请看一下游戏")
         _state["dialog"] = False
         return 0
@@ -235,10 +244,18 @@ def _draw_in_dialog(rt, pool: str, times: int, g) -> int:
             _state["missed"].append(pool)
         _cancel(rt, h)
         return 0
-    if not tap_word(rt, h, "決定", y_min=1080):  # 没点上「決定」= 没抽：关掉框，不报次数（CodeRabbit #197）
+    confirm = text_at(h, "決定", y_min=1080) or nav.localized_label(h, "gacha_confirm")
+    before_commit = "".join(t.text.replace(" ", "") for t in h.texts)
+    if (
+        confirm is None
+        or text_at(h, "コインガシャ確認") is None
+        or "コインを消費" not in before_commit
+        or "ジュエル" in before_commit
+    ):
         _state["missed"].append(pool)
         _cancel(rt, common.frame(rt))
         return 0
+    rt.device.tap(*confirm.rect.center)
 
     left = [
         False
@@ -250,7 +267,7 @@ def _draw_in_dialog(rt, pool: str, times: int, g) -> int:
         if text_at(f, "コインガシャ確認") is None and text_at(f, "キャンセル", y_min=1080) is None and f.texts:
             left[0] = True  # 标题漏读、框的按钮还在的帧不算离开确认框（CodeRabbit #122）
         if (
-            text_at(f, "コインガシャ", y_max=80) is not None
+            at_gacha(f)
             and text_at(f, "コインガシャ確認") is None
             and text_at(f, "Result") is None
             and text_at(f, "キャンセル", y_min=1080) is None  # 标题漏读、框还在的帧不算回到列表（CodeRabbit #197）

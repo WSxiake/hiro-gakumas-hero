@@ -33,7 +33,6 @@ from hiro.produce.ops import button_text
 from hiro.recorder import Recorder
 from hiro.vision.hif import is_final_exam
 from hiro.vision.ocr import find_text, screen_texts
-from hiro.vision.textnorm import contains  # OCR 容错匹配（用户 11-21）
 from hiro.vision.ui_templates import box, tap, tpl
 
 logger = logging.getLogger(__name__)
@@ -3090,8 +3089,7 @@ class HifCore:
     _last_final_page: tuple | None = (
         None  # 最近一次 _finals_retry 看到的本战结算页（只有这张页上的决定算数，免得报出上一次的原因）
     )
-    RESULT_WORDS = ("突破", "敗退")  # 结算名单每行 / 突破线横幅上的字：整屏没有这些 = 不在结算页
-    RETRY_JEWEL = ("ジュエル",)
+    RESULT_WORDS = ("突破", "敗退", "败退", "通过")  # 结算名单每行 / 突破线横幅上的字：整屏没有这些 = 不在结算页
     RETRY_CONFIRM_WAIT = 15.0
     RETRY_CONFIRM_TAPS = 3
     retries_used: dict = {}  # {"free": n, "ticket": n}（进程内，复盘统计）  # noqa: RUF012
@@ -3179,6 +3177,8 @@ class HifCore:
         free_only：只许免费——确认框读出要用再挑戦チケット就点キャンセル、返回 None。
         require_cost：确认框上必须读到免费 / 券（花什么）才点确认；一直读不出就点キャンセル、返回 None（N.I.A，CodeRabbit #351：
         读不出花费时照点确认，ジュエル字样也没读出来的话就可能花钻）。"""
+        from hiro.vision.pages import retry_mentions_paid_currency
+
         self._retry_pending = None
         left = screen_retries_left(texts)
         # 画面上「あと N回」是游戏自己的剩余次数，比数 trace 记录可靠：Windows 第七局通信エラー（ERR_AM_IDTOKEN_FAIL）期间
@@ -3231,7 +3231,7 @@ class HifCore:
                 logger.warning("%s 点再挑戦后出现通信エラー，这次不算再挑戦", label)
                 self._retry_comm_error = True  # 不是「决定不再挑戦」：恢复后同一页还要再判断
                 return None
-            if any(contains(words, j) for j in self.RETRY_JEWEL):
+            if retry_mentions_paid_currency(words):
                 cancel = next((t for t in boxes if "キャンセル" in t.text), None)
                 if cancel is not None:
                     device.click(*cancel.rect.center)
@@ -3260,6 +3260,8 @@ class HifCore:
                 (t for t in boxes if any(button_text(t.text, w) for w in self.RETRY_CONFIRM) and t.rect.center.y > 600),
                 None,
             )
+            if hit is not None and not any("再挑戦確認" in t.text.replace(" ", "") for t in boxes):
+                hit = None
             if hit is None:
                 if clicks:
                     break  # 点过确认、确认框已经关了
@@ -3470,6 +3472,8 @@ class HifCore:
                     f.get("score"), f.get("round_score"), [(e.get("rank"), e.get("name"), e.get("score"), e.get("round_score")) for e in f.get("entries") or []])  # fmt: skip
 
     def on_exam_entered(self, ctx: Any):
+        from hiro.vision.hif import is_hif_result
+
         label, self.exam_resume_label = self.exam_resume_label or self._battle_label(ctx), None
         self._last_final_page = None  # 新的一场 / 再挑戦重开：上一张结算页的决定不算数
         self.rec.log("exam_enter", image=device.screenshot(), exam=label)
@@ -3480,7 +3484,7 @@ class HifCore:
             return (
                 tpl("Common.ButtonNext").exists(img)
                 and find_text(device.screenshot(), "残りターン", rect=box("InProduce.BoxExamTop")) is None
-            )
+            ) or is_hif_result(img)
 
         rec = self.rec
         assert rec is not None
@@ -3551,7 +3555,9 @@ class HifCore:
                 return  # 本战已点再挑戦：考试重开，主循环会再次进入 on_exam_entered
             if self._retry_interrupted:
                 return  # N221：再挑戦被日切换打断：交回主循环（中断层回首页续跑）
-            if btn := tpl("Common.ButtonNext").find(before):
+            from hiro.vision.hif import result_next
+
+            if btn := tpl("Common.ButtonNext").find(before) or result_next(before):
                 device.click(*btn.center)
             elif btn := tpl("InProduce.TextRechallengeEndProduce").find(before):
                 if why := self._end_produce_blocked(label, before):

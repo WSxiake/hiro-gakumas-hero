@@ -91,6 +91,26 @@ def _hand_visible(img: MatLike) -> bool:
 
 
 def is_hif_exam(img: MatLike, threshold: float = 0.6) -> bool:
+    if _hif_exam_templates(img, threshold):
+        return True
+    from hiro.vision.localify_text import recognition
+    from hiro.vision.ocr import find_text
+    from hiro.vision.ui_templates import box
+
+    if recognition() is None:
+        return False
+    # 手牌为空时须有明确提示，不能把发牌或出牌动画当成空手。
+    if not _hand_visible(img) and find_text(img, "0枚", rect=box("InProduce.BoxNoSkillCard")) is None:
+        return False
+    left = {text.replace(" ", "") for text, _ in ocr(img[:45, :163])}
+    if "残りターン" not in left:
+        return False
+    # 突破线会随排名条滚动，落点可在玩家卡片的左侧或右侧。
+    rank = {text.replace(" ", "") for text, _ in ocr(img[:112, 177:720])}
+    return "突破ライン" in rank or is_finals_strip(img)
+
+
+def _hif_exam_templates(img: MatLike, threshold: float) -> bool:
     # 考试帧经 JPG 压缩后低至 0.72，其余培育画面最高 0.21
     score, _ = _match(img, "hif_exam_remaining_turns", (0, 0, 160, 45))
     if score < threshold:
@@ -114,9 +134,38 @@ def is_hif_exam(img: MatLike, threshold: float = 0.6) -> bool:
 
 def is_hif_result(img: MatLike, threshold: float = 0.6) -> bool:
     """H.I.F 考试结算页（「H.I.F選抜試験 第N回結果」+ 突破/敗退名单）。KAA 会误判为剧情 commu。"""
-    if _match_white(img, "hif_result_title", (0, 90, 360, 230))[0] < threshold:
+    if (
+        _match_white(img, "hif_result_title", (0, 90, 360, 230))[0] >= threshold
+        and _match_white(img, "hif_result_kekka", (0, 130, 360, 230))[0] >= threshold
+    ):
+        return True
+    from hiro.vision.localify_text import recognition
+
+    if recognition() is None or _hand_visible(img):
         return False
-    return _match_white(img, "hif_result_kekka", (0, 130, 360, 230))[0] >= threshold
+    labels = [t.replace(" ", "") for t, _ in ocr(img[108:225, 25:300])]
+    return "H.I.F選抜試験" in labels and any(re.fullmatch(r"第\d回(?:結果|结果)", t) for t in labels)
+
+
+def result_next(img: MatLike):
+    """结算页的「下一步」。共享日文按钮模板；汉化时只识别同一位置的橙色按钮。"""
+    from hiro.vision.ocr import screen_texts
+    from hiro.vision.pages import read_dialog
+    from hiro.vision.ui_templates import Match, tpl
+
+    if not is_hif_result(img) or read_dialog(img) is not None:
+        return None
+    if btn := tpl("Common.ButtonNext").find(img):
+        return btn
+    band = img[1107:1156, 305:438]
+    hsv = cv2.cvtColor(band, cv2.COLOR_BGR2HSV)
+    orange = cv2.inRange(hsv, (5, 130, 190), (33, 255, 255))
+    if cv2.countNonZero(orange) < orange.size * 0.45:
+        return None
+    for t in screen_texts(img, (290, 1090, 175, 91), scale=3):
+        if t.text.replace(" ", "") in ("次へ", "下一步"):
+            return Match(t.rect, t.conf)
+    return None
 
 
 RESULT_LIST = (0, 250, 720, 1080)  # 结算名单区（标题以下、「次へ」按钮以上）
@@ -142,7 +191,7 @@ def _result_score(img: MatLike, listed: str, box: tuple[int, int, int, int]) -> 
 
 
 RESULT_SCORE_DY = 22  # 分数行中心比该行「突破 / 敗退」字样中心低约 22 像素
-RESULT_RETRY = (10, 1050, 250, 1180)  # 左下「本日あと1回無料 / あと2回」角标与「再挑戦」按钮
+RESULT_RETRY = (10, 1050, 250, 1205)  # 左下「本日あと1回無料 / あと2回」角标与「再挑戦」按钮
 
 
 def read_hif_result(img: MatLike) -> dict:

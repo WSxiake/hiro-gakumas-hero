@@ -303,12 +303,14 @@ def goto_daily_exchange(rt) -> bool:
     nav.goto_home(rt)
 
     def step(f):
-        if text_at(f, "デイリー交換所", y_max=80) is not None:
+        if text_at(f, "デイリー交換所", y_max=80) is not None or nav.localized_label(f, "shop_daily_title"):
             if (tab := text_at(f, "マニー", y_min=1050, y_max=1120)) is not None:
                 rt.device.tap(*tab.rect.center)  # マニー 页签（不碰 AP）
                 rt.sleep(0.8)
             return True
-        if (t := text_at(f, "デイリー交換所", y_min=850)) is not None and text_at(f, "ショップ", y_max=80) is not None:
+        if (
+            t := text_at(f, "デイリー交換所", y_min=850) or nav.localized_label(f, "shop_daily_entry")
+        ) is not None and (text_at(f, "ショップ", y_max=80) is not None or nav.localized_label(f, "shop_title")):
             rt.device.tap(*t.rect.center)
             rt.sleep(2)
             return None
@@ -392,10 +394,13 @@ def confirm(rt, g) -> str:
     """在交換確認框点「決定」：框关了（买成了）返回 BOUGHT；6 秒还在（按钮灰 = 不够）点キャンセル 返回 SHORT；
     没读到「決定」（没点）就取消、返回 MISSED，不当买成（CodeRabbit #197 / #198）。原来只等 1.5 秒，框关得慢就当成不够（review）。
     买完的提示框不在这里关：调用方先记账、再 dismiss_bought（关提示时超时也不漏记已买的，CodeRabbit #198）。"""
-    if not tap_word(rt, g, "決定", y_min=1080):
+    dialog = read_dialog(g)
+    button = text_at(g, "決定", y_min=1080) or nav.localized_label(g, "shop_exchange_confirm")
+    if button is None or dialog is None or dialog["jewel"] or not (dialog["money"] or dialog["ap"]):
         logger.warning("兑换确认框没读到「決定」，不买")
         cancel_dialog(rt, g)
         return MISSED
+    rt.device.tap(*button.rect.center)
     # 点了「決定」到看到框关掉之间：这时被打断（单项超时等），这件可能已经买了，结果里写「没核实」（CodeRabbit #197）
     _open["unsure"] = (read_dialog(g) or {}).get("name") or "?"
     if wait_dialog(rt, gone=True) is None:
@@ -432,12 +437,21 @@ def cost(f) -> int | None:
     return nums[0][1] - nums[-1][1]
 
 
+def _ap_tab_active(f) -> bool:
+    """确认 AP 页签已切换，金币页的商品格也可能仍在过渡帧上。"""
+    if nav.localized_template(f, "Shop.DailyAPSelected") is not None:
+        return True
+    return any(
+        t.rect.center.x > 540 and t.rect.center.y < 80 and re.fullmatch(r"\d+\s*/\s*\d+", t.text) for t in f.texts
+    )
+
+
 def buy_ap(rt, keys: list[str], got: list[str] | None = None) -> list[str]:
     """在デイリー交換所切到 AP 页签，买 keys 对应的几样（按确认框里的名字认），买到的名字追加进 got 并返回。
     got 由调用方传入：中途停下（ResumeBlocked）时已经买到的照样在里面（CodeRabbit #197）。"""
     got = [] if got is None else got
     f = common.frame(rt)
-    if not tap_word(rt, f, "AP", y_min=1050, y_max=1120, x_min=400):
+    if not _ap_tab_active(f) and not tap_word(rt, f, "AP", y_min=1050, y_max=1120, x_min=400):
         from hiro.loop.errors import ResumeBlocked
 
         # 没认出页签不是「体力不够 / 今天买过了」：说清楚停在哪（CodeRabbit #198）
@@ -445,10 +459,10 @@ def buy_ap(rt, keys: list[str], got: list[str] | None = None) -> list[str]:
     from hiro.loop.errors import ResumeBlocked
 
     ok, f = rt.wait_until(
-        lambda g: bool(tiles(g)), 6.0, every=0.5
+        lambda g: _ap_tab_active(g) and bool(tiles(g)), 12.0, every=0.5
     )  # 页签切过去还在加载：等到读得到商品格（CodeRabbit #138）
     if not ok:
-        raise ResumeBlocked("切到体力商店后没读到商品，体力商店没买，可以再试一次")
+        raise ResumeBlocked("未确认已切到体力商店并读到商品，体力商店没买，可以再试一次")
     missed: list[str] = []
     for tile in tiles(f):
         if tile["left"] <= 0:

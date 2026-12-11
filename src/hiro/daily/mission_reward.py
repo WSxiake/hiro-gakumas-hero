@@ -33,7 +33,7 @@ def _enter(rt, entry: str, title: str, what: str) -> None:
     nav.goto_home(rt)
 
     def step(f):
-        if nav.find(f, title) is not None:
+        if nav.find(f, title) is not None or (title == MISSION_TITLE and _localized_missions(f)):
             return True
         if (m := nav.find(f, entry)) is not None:
             nav.tap_match(rt, m)
@@ -42,19 +42,33 @@ def _enter(rt, entry: str, title: str, what: str) -> None:
     rt.drive(step, TIMEOUT, what, every=0.5)
 
 
+def _localized_missions(f) -> bool:
+    return all(nav.localized_label(f, name) for name in ("mission_title", "mission_daily_tab", "mission_weekly_tab"))
+
+
+def _claim_button(f):
+    return nav.find(f, MISSION_CLAIM) or (nav.localized_label(f, "mission_claim") if _localized_missions(f) else None)
+
+
+def _reward_close(f):
+    return nav.find(f, ICON_CLOSE) or (
+        nav.localized_label(f, "mission_reward_close") if nav.localized_label(f, "mission_reward_title") else None
+    )
+
+
 def claim_tab(rt, name: str) -> bool:
     """当前页签有亮的「一括受取」就点，然后关奖励框直到按钮变灰。返回领没领。"""
     f = common.frame(rt)
-    if (m := nav.find(f, MISSION_CLAIM)) is None or common.enabled(f, m) is not True:
+    if (m := _claim_button(f)) is None or common.enabled(f, m) is not True:
         logger.info("%s 任务没有可领的奖励", name)
         return False
     nav.tap_match(rt, m)
     rt.sleep(0.5)
 
     def step(f):
-        if (b := nav.find(f, MISSION_CLAIM)) is not None and common.enabled(f, b) is False:
+        if (b := _claim_button(f)) is not None and common.enabled(f, b) is False:
             return True
-        if (c := nav.find(f, ICON_CLOSE)) is not None:
+        if (c := _reward_close(f)) is not None:
             nav.tap_match(rt, c)
             rt.sleep(1)
         return None

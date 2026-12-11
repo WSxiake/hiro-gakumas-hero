@@ -60,6 +60,18 @@ def at_assignment(f) -> bool:
     return any(nav.find(f, n) is not None for n in (SHORTEN, *ICONS.values()))
 
 
+def localized_work_entry(f) -> tuple[int, int] | None:
+    if nav.at_home(f) and nav.localized_label(f, "work_home"):
+        return nav.localized_point("work_home")
+    return None
+
+
+def localized_work_completion(f):
+    if nav.localized_label(f, "work_complete_title"):
+        return nav.localized_label(f, "work_complete_button")
+    return None
+
+
 def _crop(f, b) -> np.ndarray:
     return f.img[b.y1 : b.y2, b.x1 : b.x2].copy()
 
@@ -240,14 +252,32 @@ class _KouchouGate:
         return False
 
 
+def _select_button(f):
+    button = nav.find(f, SELECT)
+    if button is None and nav.localized_label(f, "work_picker_title"):
+        button = nav.localized_label(f, "work_picker_select")
+    return button
+
+
 def _tap_when(rt, name: str, what: str, timeout: float = TIMEOUT) -> None:
     def step(f):
-        if (m := nav.find(f, name)) is not None:
+        m = _select_button(f) if name == SELECT else nav.find(f, name)
+        if m is not None:
             nav.tap_match(rt, m)
             return True
         return None
 
     rt.drive(step, timeout, what, every=0.5)
+
+
+def _localized_hours(f, duration: int):
+    return nav.localized_label(f, f"work_time_{duration}")
+
+
+def _localized_start(f):
+    if nav.localized_label(f, "work_start_title") and nav.localized_label(f, "work_start_cancel"):
+        return nav.localized_label(f, "work_start_button")
+    return None
 
 
 def _tap_hours(rt, duration: int) -> None:
@@ -262,6 +292,8 @@ def _tap_hours(rt, duration: int) -> None:
             nav.tap_match(rt, m)
             return True
         t = next((t for t in f.texts if t.text.replace(" ", "") == word and t.rect.center.y > 700), None)
+        if t is None:
+            t = _localized_hours(f, duration)
         if t is not None:
             rt.device.tap(*t.rect.center)
             return True
@@ -272,13 +304,21 @@ def _tap_hours(rt, duration: int) -> None:
 
 def assign(rt, kind: str, duration: int = DURATION) -> bool:
     """在工作页给 kind（mini / online）派一位偶像；那一栏已经派出去了返回 False。"""
-    f = rt.drive(lambda f: f if nav.find(f, TITLE) is not None else None, 10, "等工作页标题", every=0.5)
+
+    def work_page(f):
+        if nav.find(f, TITLE) is not None:
+            return f
+        if at_assignment(f) and (nav.localized_label(f, "work_mini") or nav.localized_label(f, "work_online")):
+            return f
+        return None
+
+    f = rt.drive(work_page, 10, "等工作页标题", every=0.5)
     icon = nav.find(f, ICONS[kind])
     if icon is None:
         logger.info("%s 已经派出去了", NAMES[kind])
         return False
     nav.tap_match(rt, icon)
-    rt.drive(lambda f: True if nav.find(f, SELECT) is not None else None, 20, "等选偶像页", every=0.5)
+    rt.drive(_select_button, 20, "等选偶像页", every=0.5)
     _pick_idol(rt)
     rt.sleep(0.5)
     _tap_when(rt, SELECT, "点「選択」")
@@ -303,6 +343,16 @@ def assign(rt, kind: str, duration: int = DURATION) -> bool:
                 nav.tap_match(rt, m)
                 rt.sleep(0.5)
                 return None
+        if (b := _localized_start(f)) is not None and not _has_jewel(texts):
+            nav.tap_match(rt, b)
+            rt.sleep(0.5)
+            return None
+        if (
+            all(_localized_hours(f, n) is not None for n in HOURS)
+            and (b := nav.localized_label(f, "work_time_confirm")) is not None
+        ):
+            nav.tap_match(rt, b)
+            rt.sleep(0.5)
         return None
 
     rt.drive(finish, TIMEOUT, f"派出{NAMES[kind]}", every=0.5)
@@ -315,13 +365,19 @@ def run(rt, *, home: bool = True, duration: int = DURATION) -> str:
     f = common.frame(rt)
     area = box(HOME_BOX)
     completed = common.has_color(f.img, COMPLETED, area)
-    if not completed and not common.has_color(f.img, DOT, area):
+    localized_completed = nav.at_home(f) and nav.localized_label(f, "work_home_complete")
+    if not completed and not localized_completed and not common.has_color(f.img, DOT, area):
         return "工作不用处理"
     claimed = {"n": 0}
 
     def enter(f):
         if at_assignment(f):
             return True
+        if (button := localized_work_completion(f)) is not None:
+            nav.tap_match(rt, button)
+            claimed["n"] += 1
+            rt.sleep(1)
+            return None
         if completed and (m := nav.find(f, COMPLETION)) is not None:
             nav.tap_match(rt, m)
             claimed["n"] += 1
@@ -329,6 +385,9 @@ def run(rt, *, home: bool = True, duration: int = DURATION) -> str:
             return None
         if (m := nav.find(f, ENTRY)) is not None:
             nav.tap_match(rt, m)
+            rt.sleep(2)
+        elif (pos := localized_work_entry(f)) is not None:
+            rt.device.tap(*pos)
             rt.sleep(2)
         return None
 

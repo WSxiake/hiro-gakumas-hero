@@ -310,6 +310,16 @@ def _classify_page(img: MatLike) -> tuple[str, dict] | None:
     if (t := tower_page(img, boxes)) is not None:
         return t
 
+    if _has(boxes, "審査基準", (0, 100)):
+        titles = {t for t, b in boxes if b[0] < 200 and b[3] <= 100}
+        if "授業" in titles or "おでかけ" in titles:
+            from hiro.vision.classify import _outing_options, option_buttons
+
+            if "授業" in titles and option_buttons(img) > 1:
+                return "STUDY", {}
+            if "おでかけ" in titles and _outing_options(img) > 1:
+                return "OUTING", {}
+
     # 获得演出：名称栏居中、精确命中卡 / 饮料 / P 道具表（hiro.vision.deck.read_acquire_popup 同一规则）
     from hiro.vision.deck import ACQUIRE_BAR, read_acquire_popup
 
@@ -317,6 +327,18 @@ def _classify_page(img: MatLike) -> tuple[str, dict] | None:
         acquired = read_acquire_popup(img)
         if acquired is not None:
             return "ACQUIRE", acquired
+    if any(t in ("変換", "转换", "轉換") and b[0] < 150 and b[3] <= 100 for t, b in boxes):
+        from hiro.runtime import nav
+        from hiro.runtime.frame import Frame
+
+        if nav.localized_template(Frame(img, 0), "InProduce.DialogCardChange2.Title") is not None:
+            return "SKILL_CARD_CHANGE_2", {}
+    if (
+        any(t == "相談" and b[0] < 200 and b[3] <= 100 for t, b in boxes)
+        and _has(boxes, "交換する", (1010, 1190))
+        and _has(boxes, "終了", (1010, 1190))
+    ):
+        return "CONSULT", {}
     if _has(boxes, "開始確認", (0, 90)) and _has(boxes, "選抜試験メモリー") and _has(boxes, "本戦へ"):
         return "HIF_FINALS_START", read_finals_start(boxes, img)  # 本战开始确认：当前选中的选拔回忆
     if _has(boxes, "現在順位", (100, 300)):
@@ -897,13 +919,18 @@ def read_comm_error(img: MatLike, header_y: int | None = None) -> dict:
     - 「通信中にエラーが発生しました」：「タイトルへ」/「リトライ」→ 点リトライ（用户规则：绝不点タイトルへ）；
     - 「時間が経っているのでタイトルに戻します」：只有「閉じる」→ forced_title=True，点閉じる后走 resume（标题 → 首页 → プロデュース再開）。
     第二十二局本战轮间（12:26）：前一种挂了 195 秒没人处理（总控 2026-11-03）。"""
-    from hiro.vision.ocr import ocr_boxes
+    from hiro.vision.localify_text import recognition
+    from hiro.vision.ocr import SCREEN_SCALE, ocr_boxes
 
     y0 = max(0, (header_y if header_y is not None else 970) + 30)
-    boxes = [
-        (t.replace(" ", ""), (b[0], b[1] + y0, b[2], b[3] + y0))
-        for t, _, b in ocr_boxes(img[y0 : min(img.shape[0], y0 + 330)])
-    ]
+    y1 = min(img.shape[0], y0 + 330)
+    if recognition() is not None:
+        # 汉化按钮的词表需要同一帧的通信错误标题和正文。
+        boxes = [
+            (t.replace(" ", ""), b) for t, _, b in ocr_boxes(img, scale=SCREEN_SCALE) if y0 <= (b[1] + b[3]) // 2 < y1
+        ]
+    else:
+        boxes = [(t.replace(" ", ""), (b[0], b[1] + y0, b[2], b[3] + y0)) for t, _, b in ocr_boxes(img[y0:y1])]
 
     def button(*words: str) -> list[int] | None:
         b = max((b for t, b in boxes if any(w in t for w in words)), key=lambda b: b[1], default=None)
@@ -923,12 +950,14 @@ def read_retry_confirm(img: MatLike, header_y: int | None = None) -> dict:
     """「再挑戦確認」→ {free, jewel, tickets_before, tickets_after, left, total, cancel, ok}。
     free：「本日あと1回無料」；jewel：正文出现「ジュエル」（用户规则：消耗ジュエル的再挑戦一律キャンセル）；
     tickets：「所持 267 → 267」（免费时不减）；left / total：「残り再挑戦回数 3/3」。"""
+    from hiro.vision.localify_text import localized_screen_boxes
     from hiro.vision.ocr import ocr_boxes
 
-    y0 = max(0, (header_y if header_y is not None else 570) + 30)
+    y0 = max(0, (header_y if header_y is not None else 570) - 28)
+    rows = ocr_boxes(img[y0:])
     boxes = [
         (t.replace(" ", ""), (b[0], b[1] + y0, b[2], b[3] + y0))
-        for t, _, b in ocr_boxes(img[y0 : min(img.shape[0], y0 + 650)])
+        for t, _, b in localized_screen_boxes(rows, y_offset=y0)
     ]
     texts = [t for t, _ in boxes]
     own = next((b for t, b in boxes if "所持" in t), None)
@@ -943,10 +972,19 @@ def read_retry_confirm(img: MatLike, header_y: int | None = None) -> dict:
         b = max((b for t, b in boxes if t == word or t.endswith(word)), key=lambda b: b[1], default=None)
         return [int((b[0] + b[2]) // 2), int((b[1] + b[3]) // 2)] if b else list(default)
 
-    return {"free": any("無料" in t for t in texts), "jewel": any(contains(t, "ジュエル") for t in texts),
+    return {"free": any("無料" in t for t in texts), "jewel": retry_mentions_paid_currency(" ".join(texts)),
             "tickets_before": nums[0][1] if len(nums) >= 2 else None, "tickets_after": nums[-1][1] if len(nums) >= 2 else None,
             "left": int(frac.group(1)) if frac else None, "total": int(frac.group(2)) if frac else None,
             "cancel": button("キャンセル", RETRY_CANCEL), "ok": button("決定", RETRY_OK)}  # fmt: skip
+
+
+def retry_mentions_paid_currency(text: str) -> bool:
+    from hiro.vision.localify_text import recognition
+
+    active = recognition()
+    return contains(text, "ジュエル") or bool(
+        active and hasattr(active, "contains_term") and active.contains_term(text, "paid_currency")
+    )
 
 
 def read_refresh_confirm(img: MatLike, header_y: int | None = None) -> dict:

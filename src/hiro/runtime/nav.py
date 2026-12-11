@@ -6,7 +6,7 @@ import logging
 import time
 from collections.abc import Callable
 
-from hiro.vision.ui_templates import tpl
+from hiro.vision.ui_templates import Match, tpl
 
 logger = logging.getLogger(__name__)
 
@@ -19,7 +19,16 @@ HOME_BUTTONS = ("Common.ButtonHome", "Common.ButtonToolbarHome", "Common.ButtonI
 
 def find(f, name: str, **kw):
     """模板在这一帧的命中（ui_templates.Match）或 None。测试替身换这一个函数。"""
-    return tpl(name).find(f.img, **kw)
+    return tpl(name).find(f.img, frame=f, **kw)
+
+
+def localized_template(f, name: str):
+    from hiro.vision.localify_text import recognition
+
+    active = recognition()
+    if active and hasattr(active, "template") and (hit := active.template(f, name)) is not None:
+        return Match(hit.rect, hit.conf)
+    return None
 
 
 def tap_match(rt, m) -> None:
@@ -52,6 +61,45 @@ def home_button(f):
             return m
     name, threshold, region = DARK_TOOLBAR_HOME
     return find(f, name, threshold=threshold, region=region)
+
+
+def localized_label(f, name: str, **bounds):
+    from hiro.vision.localify_text import recognition
+
+    active = recognition()
+    return active.marker(f, name, **bounds) if active else None
+
+
+def localized_point(name: str):
+    from hiro.vision.localify_text import recognition
+
+    active = recognition()
+    return active.point(name) if active else None
+
+
+def localized_prefix(text: str, name: str) -> bool:
+    from hiro.vision.localify_text import recognition
+
+    active = recognition()
+    return active is not None and active.starts_with(text, name)
+
+
+def localized_contest_tab(f) -> bool:
+    return localized_label(f, "contest_tab_road") is not None and localized_label(f, "contest_tab_arena") is not None
+
+
+def localized_club_reward_close(f):
+    if localized_label(f, "club_title") and localized_label(f, "club_reward_title"):
+        return localized_label(f, "club_reward_close")
+    return None
+
+
+def _localify_menu_close(f) -> tuple[int, int] | None:
+    from hiro.vision.localify_text import recognition
+    from hiro.vision.ocr import ocr_boxes
+
+    active = recognition()
+    return active.menu_close(f, ocr_boxes) if active else None
 
 
 _TITLE = object()  # goto_home 的 step 认出标题页时返回它（交给 finish.leave_title，不在 drive 的计时里走）
@@ -94,6 +142,15 @@ def goto_home(rt, timeout: float = HOME_TIMEOUT):
             return None
         if (m := home_button(f)) is not None:
             tap_match(rt, m)
+            return None
+        if (xy := _localify_menu_close(f)) is not None:
+            rt.device.tap(*xy)
+            return None
+        if (m := localized_club_reward_close(f)) is not None:
+            tap_match(rt, m)
+            return None
+        if localized_contest_tab(f) and localized_label(f, "contest_tab_home"):
+            rt.device.tap(*localized_point("contest_home"))
             return None
         if (b := tower_back(f)) is not None:
             rt.device.tap(*b.rect.center)

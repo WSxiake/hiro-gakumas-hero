@@ -339,6 +339,17 @@ def _receive_button(hsv: np.ndarray) -> bool:
     )
 
 
+def _localized_gift_label(img: MatLike, hsv: np.ndarray) -> bool:
+    from hiro.vision.localify_text import recognition
+    from hiro.vision.ocr import ocr
+
+    label = hsv[20:90, 40:200]
+    orange = (label[..., 0] <= 30) & (label[..., 1] >= 110) & (label[..., 2] >= 150)
+    if np.count_nonzero(orange) < 20:
+        return False
+    return recognition() is not None and any(text.replace(" ", "") == "差し入れ" for text, _ in ocr(img[20:90, 40:200]))
+
+
 def _refresh_dialog(img: MatLike) -> int | None:
     """「リフレッシュ確認」：带白字标题的橙黄标题条里对上标题模板 → 标题条中心 y；不是返回 None（不做 OCR，约 20 ms）。"""
     from hiro.vision.pages import _title_white
@@ -486,7 +497,7 @@ def quick_page(img: MatLike) -> dict | None:
         return done("TRANSITION", fields={"kind": "gift_effect"})
     # 礼物箱：没有选择面板、没有底部消息气泡（「…にチェンジしました」时卡图是最大的彩色块，不当礼物袋点，交给下面的气泡）
     if (
-        _hit(gray, "quick_gift_label")
+        (_hit(gray, "quick_gift_label") or _localized_gift_label(img, hsv))
         and not _runs(white, *PANEL_Y, 40)
         and not _runs(white, *BUBBLE_Y, 40)
         and not _receive_button(hsv)

@@ -268,17 +268,16 @@ def select_idol(rt, skin_id: str, *, by_name: bool = False) -> None:
     def confirm(f):
         if nav.find(f, "Produce.TextStepIndicator1") is not None:
             return True
-        if (m := nav.find(f, "Common.ButtonConfirmNoIcon")) is None:
+        overview = nav.find(f, "Produce.IdolOverview.ButtonConfirm")
+        m = overview or nav.find(f, "Common.ButtonConfirmNoIcon")
+        if m is None:
             return None
         if not state["picked"]:
             rt.device.tap(*pos.center)
             rt.sleep(0.3)
             nav.tap_match(rt, m)
             state["picked"], state["last"] = True, rt.clock()
-        elif (
-            nav.find(f, "Produce.IdolOverview.ButtonConfirm") is not None
-            and rt.clock() - state["last"] >= CONFIRM_RETAP_S
-        ):
+        elif overview is not None and rt.clock() - state["last"] >= CONFIRM_RETAP_S:
             nav.tap_match(rt, m)  # 一览还在：「決定」没点上，只补点「決定」
             state["last"] = rt.clock()
         return None
@@ -453,7 +452,7 @@ class _RentalDevice:
 def _next_enabled(f, name: str):
     from hiro.vision.ui_templates import find_enabled
 
-    return find_enabled(name, f.img)
+    return find_enabled(name, f.img) or nav.localized_template(f, name)
 
 
 def _rental_blocked_reason(set_no: int, plan: dict | None, rental_attr: str | None, main_attr: str | None) -> str:

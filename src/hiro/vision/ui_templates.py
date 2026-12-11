@@ -112,9 +112,22 @@ class Template:
             out.append(Match(Box(x + ox, y + oy, x + ox + tw, y + oy + th), float(res[y, x])))
         return out
 
-    def find(self, img: np.ndarray, *, threshold: float | None = None, region=None) -> Match | None:
+    def find(self, img: np.ndarray, *, threshold: float | None = None, region=None, frame=None) -> Match | None:
         hits = self.find_all(img, threshold=threshold, region=region)
-        return hits[0] if hits else None
+        if hits:
+            return hits[0]
+        if threshold is not None or region is not None:
+            return None
+
+        from hiro.vision.localify_text import recognition
+
+        active = recognition()
+        if active is None or not active.has_template(self.name):
+            return None
+        from hiro.runtime.frame import Frame
+
+        hit = active.template(frame if frame is not None else Frame(normalize(img), 0), self.name)
+        return Match(hit.rect, hit.conf) if hit is not None else None
 
     def exists(self, img: np.ndarray, *, threshold: float | None = None, region=None) -> bool:
         return self.find(img, threshold=threshold, region=region) is not None
