@@ -155,10 +155,12 @@ def _list_still_open() -> bool:
 def _ensure_plan_fit():
     """勾上租借列表的「プラン適正」（KAA 原流程也是这么做的），只显示本方案能用的卡。"""
     try:
-        from hiro.vision.ui_templates import checkbox_checked, tpl
+        from hiro.runtime import nav
+        from hiro.runtime.frame import Frame
+        from hiro.vision.ui_templates import checkbox_checked
 
         img = device.screenshot()
-        if (chk := tpl("Produce.Step2.Rent.CheckboxPlan").find(img)) is not None and checkbox_checked(
+        if (chk := nav.find(Frame(img, 0), "Produce.Step2.Rent.CheckboxPlan")) is not None and checkbox_checked(
             img, chk
         ) is False:
             device.click(*chk.center)

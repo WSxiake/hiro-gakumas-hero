@@ -98,12 +98,18 @@ def find_deck_button(img: MatLike) -> tuple[int, int] | None:
 
 
 def is_deck_list(img: MatLike, *, any_tab: bool = False) -> bool:
-    """「所持スキルカード」一览页，且当前是「スキルカード」标签（不是 P アイテム）；any_tab=True 时哪个标签都算（只看标题条）。"""
-    x1, y1, x2, y2 = TITLE_BOX
-    res = cv2.matchTemplate(img[y1:y2, x1:x2], _tpl("deck_list_title"), cv2.TM_CCOEFF_NORMED)
-    if float(res.max()) < TITLE_MIN:
+    """「所持スキルカード」一览页，且当前是「スキルカード」标签（不是 P アイテム）。"""
+    if not any_tab and not _tab_active(img):
         return False
-    return any_tab or _tab_active(img)
+    x1, y1, x2, y2 = TITLE_BOX
+    title = img[y1:y2, x1:x2]
+    res = cv2.matchTemplate(title, _tpl("deck_list_title"), cv2.TM_CCOEFF_NORMED)
+    if float(res.max()) >= TITLE_MIN:
+        return True
+    from hiro.vision.localify_text import recognition
+    from hiro.vision.ocr import ocr
+
+    return recognition() is not None and any(t.replace(" ", "") == "所持スキルカード" for t, _ in ocr(title))
 
 
 def _tab_active(img: MatLike) -> bool:

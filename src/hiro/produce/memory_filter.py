@@ -468,8 +468,18 @@ def apply_slice(p, slice_key: str) -> None:
         boxes = None
     boxes = _tab(p, "フィルタ", boxes)
     _tap(p, "リセット", y_min=900, y_max=1000, why="（フィルタをリセット）", boxes=boxes)
+    from hiro.vision.localify_text import recognition
+
     if was_open:
-        _scroll_top(p)  # 上一片空片没关弹窗时列表停在「プロデュース」附近：先回顶再找「プラン」
+        _scroll_top(p)  # 上一片空片没关弹窗时，先回顶再找「プラン」。
+    elif recognition() is not None:
+        # DMM 汉化中新打开的弹窗也可能恢复上次的滚动位置。
+        boxes = _boxes(p)
+        if _header(boxes, "プラン") is None and any(
+            _header(boxes, name, y_min=140, y_max=920) is not None
+            for name in ("メモリーアビリティ", "プロデュース", "保護済みメモリー", "評価", "タグ", "イベント")
+        ):
+            _scroll_top(p)
     _, got = _section(p, "プラン", (PLAN_LABELS[plan],), "スキルカードタイプ")
     p.click(*_center(got[PLAN_LABELS[plan]]))
     p.sleep(0.4)

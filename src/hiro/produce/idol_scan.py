@@ -371,6 +371,36 @@ _DASHES = str.maketrans({"一": "ー", "－": "ー", "-": "ー", "―": "ー", "
 # 异体字：OCR 会读成旧字形 / 异体（12-01 Windows：「仮装狂騒曲」读成「騷」，N132）。和技能卡名共用一份（hiro.vision.deck）
 _VARIANTS = CHAR_VARIANTS
 
+# 仅用于汉化标题的精确比对。OCR 可能把部分简体字读成日文或旧字形。
+_LOCALIZED_GLYPHS = str.maketrans(
+    {
+        "約": "约",
+        "層": "层",
+        "時": "时",
+        "簡": "简",
+        "単": "单",
+        "變": "变",
+        "変": "变",
+        "愛": "爱",
+        "歡": "欢",
+        "歓": "欢",
+        "発": "发",
+        "發": "发",
+        "現": "现",
+        "論": "论",
+        "隠": "隐",
+        "隱": "隐",
+        "気": "气",
+        "氣": "气",
+        "開": "开",
+        "貫": "贯",
+        "適": "适",
+        "園": "园",
+        "學": "学",
+        "對": "对",
+    }
+)
+
 
 def _title_key(title: str) -> str:
     """卡名比对用的键：fold 之后长音 / 异体统一，再去掉标点和符号（「ミラクルナナウ(ﾟ∀ﾟ)！」OCR 读成「(∀°)!」，N132）。"""
@@ -384,6 +414,49 @@ def _title_key(title: str) -> str:
 
 FUZZY_MIN = 0.75  # 精确对不上时，同一偶像的卡里卡名相似度到这个数、且比第二像的高出 FUZZY_MARGIN 才认
 FUZZY_MARGIN = 0.15
+
+
+def _localized_titles(cards, chars, names):
+    """本地汉化资料只提供同一角色的标题别名，卡号仍需存在于主数据。"""
+    import json
+
+    from hiro.cli.catalog import catalog_dir
+
+    try:
+        data = json.loads((catalog_dir() / "catalog.zh.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+
+    for row in data.get("charas") or []:
+        cid = row.get("id")
+        if cid in names and row.get("name"):
+            chars.setdefault(fold(row["name"]), cid)
+    aliases = {}
+    for card_id, row in (data.get("idols") or {}).items():
+        cid = cards.get(card_id)
+        name = row.get("name") or ""
+        title, end, _ = name.removeprefix("【").partition("】")
+        if cid and end:
+            key = _title_key(title.translate(_LOCALIZED_GLYPHS))
+            if key:
+                aliases.setdefault((key, cid), set()).add(card_id)
+    try:
+        from hiro.vision.localify_text import recognition
+    except ModuleNotFoundError:
+        return aliases
+    active = recognition()
+    for card_id, card in getattr(active, "card_names", {}).get("idols", {}).items():
+        cid = cards.get(card_id)
+        character = card.get("character") or {}
+        if not cid or character.get("id") != cid:
+            continue
+        if character.get("zh"):
+            chars.setdefault(fold(character["zh"]), cid)
+        if title := card.get("zh"):
+            key = _title_key(title.translate(_LOCALIZED_GLYPHS))
+            if key:
+                aliases.setdefault((key, cid), set()).add(card_id)
+    return aliases
 
 
 def _fuzzy_title(key: str, candidates: dict[str, str]) -> str | None:
@@ -403,7 +476,8 @@ class _Master:
     主数据取 game.db + 模拟器主数据里 game.db 没有的新卡；不可用时 load() 返回 None。"""
 
     def __init__(self, cat):
-        self.chars = {fold(f"{r['lastName']}{r['firstName']}"): r["id"] for r in cat.rows_merged("Character")}
+        self.characters = {r["id"]: f"{r['lastName']}{r['firstName']}" for r in cat.rows_merged("Character")}
+        self.chars = {fold(name): cid for cid, name in self.characters.items()}
         cards = cat.rows_merged("IdolCard")
         self.index = {(_title_key(r["name"]), r["characterId"]): r["id"] for r in cards}
         self.by_char: dict[str, dict[str, str]] = {}
@@ -411,6 +485,8 @@ class _Master:
             self.by_char.setdefault(ch, {})[k] = cid
         self.rarity = {r["id"]: str(r.get("rarity") or "").rsplit("_", 1)[-1].upper() or None for r in cards}
         self.names = {r["id"]: fold(r["name"]) for r in cards}
+        self.card_characters = {r["id"]: r["characterId"] for r in cards}
+        self.localized = _localized_titles(self.card_characters, self.chars, self.characters)
 
     @staticmethod
     def load() -> _Master | None:
@@ -425,7 +501,14 @@ class _Master:
     def resolve(self, c: dict) -> str | None:
         cid = self.chars.get(fold(c["character"]))
         key = _title_key(c["title"])
-        return (self.index.get((key, cid)) or _fuzzy_title(key, self.by_char.get(cid) or {})) if cid else None
+        if not cid:
+            return None
+        if hit := self.index.get((key, cid)):
+            return hit
+        matches = self.localized.get((_title_key(c["title"].translate(_LOCALIZED_GLYPHS)), cid))
+        if matches:
+            return next(iter(matches)) if len(matches) == 1 else None
+        return _fuzzy_title(key, self.by_char.get(cid) or {})
 
     def exact(self, c: dict) -> bool:
         """读到的卡名（只 fold）和主数据卡名一字不差：同一张卡读了两条时优先留这条。"""
@@ -465,7 +548,10 @@ def attach_ids(inv: dict) -> dict:
         return inv
     for c in inv["idols"]:
         # 对不上时留着原来的编号（入库合并上一份时，旧记录里已经对上的不能被清空）
-        c["idol_card_id"] = master.resolve(c) or c.get("idol_card_id")
+        hit = master.resolve(c)
+        if hit and (cid := master.card_characters.get(hit)) in master.characters:
+            c["character_ja"] = master.characters[cid]
+        c["idol_card_id"] = hit or c.get("idol_card_id")
         if c["idol_card_id"] and not c.get("rarity"):  # 稀有度角标 OCR 常读不到（R 卡几乎全空）：按主数据补
             c["rarity"] = master.rarity.get(c["idol_card_id"])
     inv["idols"] = dedupe_ids(inv["idols"], master)
@@ -532,9 +618,12 @@ def main() -> int:
         from hiro.produce.download_wait import wait_marks
 
         return wait_marks(d.screenshot, ocr, marks, sleep=_sleep, tries=tries,
-                          seen=lambda im, o: page_seen(im, o, marks, crop, lambda c: ocr_crop(c, scale=3)))  # fmt: skip
+                          seen=lambda im, o: page_seen(im, o, marks, crop, lambda c: ocr_crop(c, scale=3))
+                          or (marks is LIST_MARKS and on_idol_list(im)
+                              and nav.localized_label(Frame(im, 0), "idol_list_confirm")))  # fmt: skip
 
     from hiro.runtime import nav
+    from hiro.runtime.frame import Frame
 
     if not nav.back_home(
         d

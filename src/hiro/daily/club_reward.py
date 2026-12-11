@@ -30,7 +30,10 @@ TIMEOUT = 60.0
 
 def goto_club(rt) -> None:
     def step(f):
-        if nav.find(f, TITLE) is not None:
+        if (m := nav.localized_club_reward_close(f)) is not None:
+            nav.tap_match(rt, m)
+            return None
+        if nav.find(f, TITLE) is not None or nav.localized_label(f, "club_title"):
             return True
         for name, wait in ((CLOSE, 0.5), (MENU, 0.5), (MENU_CLUB, 1.0)):  # 奖励框先关（关了就领了）→ 开菜单 → 点社团
             if (m := nav.find(f, name)) is not None:
@@ -46,8 +49,28 @@ def request_note(rt) -> str:
     asked = {"n": 0}
 
     def step(f):
-        if nav.find(f, REQUEST_ONGOING) is not None:
+        on_club = nav.localized_label(f, "club_title") is not None
+        if nav.find(f, REQUEST_ONGOING) is not None or (on_club and nav.localized_label(f, "club_request_ongoing")):
             return "发起了笔记请求" if asked["n"] else "笔记请求进行中"
+        if asked["n"] and nav.localized_label(f, "club_request_confirm_title"):
+            if (button := nav.localized_label(f, "club_confirm_button")) is not None:
+                nav.tap_match(rt, button)
+                rt.sleep(1)
+            return None
+        if nav.localized_label(f, "club_request_picker"):
+            if (note := nav.find(f, NOTE)) is not None:
+                nav.tap_match(rt, note)
+                rt.sleep(0.9)
+                selected = common.frame(rt)
+                if (
+                    nav.localized_label(selected, "club_request_picker")
+                    and nav.localized_label(selected, "club_selected_note")
+                    and (button := nav.localized_label(selected, "club_confirm_button")) is not None
+                ):
+                    nav.tap_match(rt, button)
+                    asked["n"] += 1
+                    rt.sleep(0.8)
+            return None
         if nav.find(f, CONFIRM) is not None:  # 选笔记的窗口：选配置的笔记再确认
             if (m := nav.find(f, NOTE)) is not None:
                 nav.tap_match(rt, m)
@@ -57,7 +80,12 @@ def request_note(rt) -> str:
                     asked["n"] += 1
                     rt.sleep(0.5)
             return None
-        if (m := nav.find(f, REQUEST)) is not None:
+        m = nav.find(f, REQUEST)
+        if m is None and on_club:
+            marker = nav.localized_label(f, "club_request")
+            if marker is not None and common.enabled(f, marker) is True:
+                m = marker
+        if m is not None:
             nav.tap_match(rt, m)
             rt.sleep(0.5)
         return None
@@ -69,11 +97,20 @@ def send_gifts(rt) -> int:
     state = {"next": 0, "sent": 0}
 
     def step(f):
+        if state["sent"] and nav.localized_label(f, "club_donate_confirm_title"):
+            if (button := nav.localized_label(f, "club_confirm_button")) is not None:
+                nav.tap_match(rt, button)
+                rt.sleep(0.6)
+            return None
         if (m := nav.find(f, CONFIRM)) is not None:  # 送完的确认框
             nav.tap_match(rt, m)
             rt.sleep(0.5)
             return None
+        if state["sent"] >= MAX_MEMBERS and nav.localized_label(f, "club_title"):
+            return True
         send = nav.find(f, SEND)
+        if send is None and nav.localized_label(f, "club_title"):
+            send = nav.localized_label(f, "club_donate")
         if send is not None and common.enabled(f, send) is True:
             nav.tap_match(rt, send)
             state["sent"] += 1

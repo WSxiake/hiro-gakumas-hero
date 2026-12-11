@@ -1,0 +1,24 @@
+{
+  "id": "localify-recognition",
+  "name": "日文／汉化识别",
+  "version": "1.6.8",
+  "command": [
+    "${HIRO_PYTHON}",
+    "-X",
+    "utf8",
+    "panel.py"
+  ],
+  "acts": [],
+  "requires": {
+    "hiro": ">=0.1.2"
+  },
+  "contributes": {
+    "panels": [
+      {
+        "route": "localify-recognition",
+        "title": "日文／汉化识别",
+        "kind": "native"
+      }
+    ]
+  }
+}

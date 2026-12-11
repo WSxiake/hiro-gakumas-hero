@@ -23,7 +23,16 @@ SELECTED_GROW = 1.08  # 选中的背包外框面积至少比另外两个大这�
 
 
 def is_select_pitem(img: MatLike) -> bool:
-    return _match_white(img, "select_pitem_title", TITLE_BOX)[0] >= TITLE_MIN
+    if _match_white(img, "select_pitem_title", TITLE_BOX)[0] >= TITLE_MIN:
+        return True
+    from hiro.vision.localify_text import recognition
+    from hiro.vision.ocr import ocr
+
+    if recognition() is None:
+        return False
+    x1, y1, x2, y2 = TITLE_BOX
+    title = "".join(t for t, _ in ocr(img[y1:y2, x1:x2])).replace(" ", "")
+    return title.rstrip("。") == "獲得するPアイテムを選択してください"
 
 
 def read_pitem_select(img: MatLike, *, button_disabled: bool | None = None) -> dict:
@@ -31,9 +40,13 @@ def read_pitem_select(img: MatLike, *, button_disabled: bool | None = None) -> d
 
     button_disabled 可由调用方给出；None 时按模板 InProduce.AcquireBtnDisabled 自己查。"""
     if button_disabled is None:
+        from hiro.produce.card_ops import acquire_lit
+        from hiro.vision.localify_text import recognition
         from hiro.vision.ui_templates import tpl
 
         button_disabled = tpl("InProduce.AcquireBtnDisabled").exists(img)
+        if not button_disabled and recognition() is not None:
+            button_disabled = not acquire_lit(img)
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
     options = []
     for slot, (x1, y1, x2, y2) in enumerate(BAG_BOXES):

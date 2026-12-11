@@ -80,6 +80,22 @@ def has_dot(f, m) -> bool:
     return common.has_color(f.img, DOT, Box(x1, max(0, y1 - 35), x2 + 35, y2))
 
 
+def at_contest(f) -> bool:
+    if nav.find(f, RANKING) is not None:
+        return True
+    return nav.localized_label(f, "contest_title") is not None and nav.localized_label(f, "contest_ranking") is not None
+
+
+def contestant_rows(f):
+    rows = sorted(common.find_all(f, OVERALL), key=lambda m: m.rect.y1)
+    if rows:
+        return rows
+    if not at_contest(f):
+        return []
+    localized_rows = [nav.localized_label(f, f"contest_row_{i}") for i in range(1, 4)]
+    return localized_rows if all(localized_rows) else []
+
+
 def read_scores(f) -> list[int | None]:
     """三个对手的综合力（由上到下），读不出来的位置是 None（同 KAA：一格里有几个数取最小的）。"""
     from hiro.vision.ocr import ocr
@@ -108,7 +124,9 @@ def goto_contest(rt) -> bool:
         if (m := nav.find(f, BUTTON)) is not None:
             nav.tap_match(rt, m)
             return None
-        if nav.find(f, ROAD) is not None:  # 竞赛 Tab
+        if at_contest(f):
+            return True
+        if nav.find(f, ROAD) is not None or nav.localized_contest_tab(f):  # 竞赛 Tab
             if (m := nav.find(f, LAST_ONGOING)) is not None:
                 nav.tap_match(rt, m)
                 state["ongoing"] = True
@@ -119,8 +137,6 @@ def goto_contest(rt) -> bool:
         if state["ongoing"] is True and nav.find(f, CHALLENGE_START) is not None:
             return True
         if state["ongoing"] is False:
-            if nav.find(f, RANKING) is not None:
-                return True
             rt.device.tap(*point(DISMISS_POINT))  # 赛季奖励提示：点空白处跳过
         return None
 
@@ -132,13 +148,13 @@ def pick_contestant(rt, f, ongoing: bool) -> tuple[bool, bool]:
     """选对手。返回（处理了没有，还要不要接着打）；次数用完返回 (True, False)。"""
     if nav.find(f, USED_UP, threshold=USED_UP_THRESHOLD) is not None:
         return True, False
-    if nav.find(f, RANKING) is not None and used_up(f):  # 竞赛页上再用文字 / 「0/5」确认一次（整帧 OCR，只在这一页做）
+    if at_contest(f) and used_up(f):  # 竞赛页上再用文字 / 「0/5」确认一次（整帧 OCR，只在这一页做）
         return True, False
-    if ongoing or nav.find(f, RANKING) is None or nav.find(f, OVERALL) is None:
+    if ongoing or not at_contest(f):
         return False, True
-    rows = sorted(common.find_all(f, OVERALL), key=lambda m: m.rect.y1)
+    rows = contestant_rows(f)
     if not rows:
-        return True, False
+        return False, True
     choice = pick_choice()
     scores = read_scores(f)
     if PICKS[choice] is not None:
@@ -156,8 +172,17 @@ def pick_contestant(rt, f, ongoing: bool) -> tuple[bool, bool]:
 NO_MEMORY_SET = "no_memory"  # challenge 的返回值：回忆没编成（step 不能抛异常：Runtime 会接住重来）
 
 
+def localized_challenge_start(f):
+    if nav.localized_label(f, "contest_title") and nav.localized_label(f, "contest_match_formation"):
+        return nav.localized_label(f, "contest_match_start")
+    return None
+
+
 def challenge(rt, f) -> bool | str:
     """打一场里的一拍。返回处理了没有；回忆没编成（已关掉提示框）返回 NO_MEMORY_SET。"""
+    if (m := localized_challenge_start(f)) is not None:
+        nav.tap_match(rt, m)
+        return True
     if (m := nav.find(f, START, threshold=0.75)) is not None:
         nav.tap_match(rt, m)
     if (m := nav.find(f, NO_MEMORY)) is not None:
@@ -196,7 +221,7 @@ def run(rt, *, home: bool = True) -> str:
 
     def step(f):
         nonlocal ongoing
-        if fights["n"] >= MAX_FIGHTS and not ongoing and nav.find(f, RANKING) is not None:
+        if fights["n"] >= MAX_FIGHTS and not ongoing and at_contest(f):
             return True  # 一天最多 5 场：打满了、回到竞赛页就收（不靠「用完」的提示认没认出）。要在选对手之前看，不然第 5 场刚点完就收了
         handled, go_on = pick_contestant(rt, f, ongoing)
         if not go_on:
