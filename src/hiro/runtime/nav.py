@@ -178,6 +178,9 @@ def goto_home(rt, timeout: float = HOME_TIMEOUT):
             # 一直停在框上直到「回首页没完成」。OK 只是回首页，本战之后仍可从「プロデュース > 本戦」开（同 runtime.finish）
             rt.device.tap(*xy)
             return None
+        if (m := localized_template(f, "Localify.ContestResult")) is not None:
+            tap_match(rt, m)
+            return None
         if (m := home_button(f)) is not None:
             tap_match(rt, m)
             return None

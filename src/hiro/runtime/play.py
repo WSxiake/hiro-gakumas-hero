@@ -87,6 +87,13 @@ def _result_bubble(rt, frame) -> bool:
 
 def advance(rt, frame, hit) -> bool:
     """没有处理器的页面：先认非弹窗场景，再按旧主循环的规则安全连点。返回这一拍是否处理了（点了，或日初倒计时后的静默期在等）。"""
+    from hiro.vision.localify_text import recognition
+
+    if hit.name == "unknown" and recognition() is not None:
+        # 兜底可能直接点过结算两页，不走 PRODUCE_END。只记本局有明确标题和粉丝栏的画面。
+        from hiro.runtime.finish import note_settlement
+
+        note_settlement(rt, frame)
     if hit.name == "unknown" and _produce_finished(frame):
         from hiro.runtime import finish
 

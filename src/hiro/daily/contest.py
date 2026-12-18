@@ -198,8 +198,9 @@ def challenge(rt, f) -> bool | str:
     if (m := common.find_white(f, SKIP)) is not None:
         nav.tap_match(rt, m)
         return True
-    if (m := nav.find(f, NEXT)) is not None:
+    if (m := nav.localized_template(f, "Localify.ContestResult") or nav.find(f, NEXT)) is not None:
         nav.tap_match(rt, m)
+        return True
     if (m := nav.find(f, END)) is not None:
         nav.tap_match(rt, m)
         return True

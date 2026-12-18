@@ -166,6 +166,21 @@ def resume_produce(rt, timeout: float = RESUME_TIMEOUT) -> str:
 _BUTTON_ARROWS = re.compile(r"^[→＞>›»➡︎]+")
 
 
+def note_settlement(rt, frame):
+    def has(labels, x1, y1, x2, y2):
+        return any(
+            t.text.replace(" ", "") in labels and x1 <= t.rect.center[0] <= x2 and y1 <= t.rect.center[1] <= y2
+            for t in frame.texts
+        )
+
+    if (
+        has(("プロデュース", "培育", "培养"), 375, 10, 700, 78)
+        and has(("完了", "完成"), 375, 65, 700, 125)
+        and has(("ファン数", "粉丝数", "粉絲數"), 230, 110, 690, 345)
+    ):
+        rt._settled_at = rt.clock()
+
+
 def _farm_result(rt) -> None:
     """刷回忆：这局留下的回忆带什么卡，写日志和 trace（任务结果读它）。出错不影响收尾。"""
     from hiro.brain import farm

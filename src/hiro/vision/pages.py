@@ -370,12 +370,33 @@ def _classify_page(img: MatLike) -> tuple[str, dict] | None:
     if _has(boxes, "審査基準", (0, 100)):
         titles = {t for t, b in boxes if b[0] < 200 and b[3] <= 100}
         if "授業" in titles or "おでかけ" in titles:
-            from hiro.vision.classify import _outing_options, option_buttons
+            from hiro.vision.classify import _event_options, option_buttons
 
             if "授業" in titles and option_buttons(img) > 1:
                 return "STUDY", {}
-            if "おでかけ" in titles and _outing_options(img) > 1:
+            if "おでかけ" in titles and _event_options(img) > 1:
                 return "OUTING", {}
+
+    from hiro.vision.localify_text import recognition
+
+    if (localify := recognition()) is not None:
+        from hiro.runtime.frame import Frame
+        from hiro.vision.classify import option_buttons
+
+        frame = Frame(img, 0)
+        if any(
+            key in localify.markers and localify.marker(frame, key)
+            for key in ("producer_pt_update", "nia_summary_complete")
+        ):
+            from hiro.runtime import nav
+
+            if nav.localized_template(frame, "InProduce.ButtonNextNoIcon") is not None:
+                return "PRODUCE_END", {}
+        markers = ("initial_choice_week", "initial_choice_criteria", "initial_choice_fastforward")
+        if option_buttons(img) == 2 and all(
+            marker in localify.markers and localify.marker(frame, marker) for marker in markers
+        ):
+            return "INITIAL_CHOICE", {}
 
     # 获得演出：名称栏居中、精确命中卡 / 饮料 / P 道具表（hiro.vision.deck.read_acquire_popup 同一规则）
     from hiro.vision.deck import ACQUIRE_BAR, read_acquire_popup

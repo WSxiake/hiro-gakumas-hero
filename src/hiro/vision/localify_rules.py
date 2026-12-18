@@ -277,14 +277,19 @@ class Recognition:
         hit = self.marker(frame, rule["marker"])
         if hit is not None and "rect" in rule:
             hit = hit._replace(rect=type(hit.rect)(*rule["rect"]))
-        if hit is None or "orange" not in rule:
+        color = rule.get("color")
+        if color is None and "orange" in rule:
+            color = (rule["orange"], (5, 135, 200), (30, 255, 255))
+        if hit is None or color is None:
             return hit
         import cv2
 
-        x1, y1, x2, y2 = rule["orange"]
+        (x1, y1, x2, y2), lower, upper = color
+        if frame.img is None or frame.img.shape[0] < y2 or frame.img.shape[1] < x2:
+            return None
         hsv = cv2.cvtColor(frame.img[y1:y2, x1:x2], cv2.COLOR_BGR2HSV)
-        orange = cv2.inRange(hsv, (5, 135, 200), (30, 255, 255))
-        return hit if cv2.countNonZero(orange) > orange.size * 0.45 else None
+        mask = cv2.inRange(hsv, tuple(lower), tuple(upper))
+        return hit if cv2.countNonZero(mask) > mask.size * 0.45 else None
 
     def has_template(self, name):
         return name in RULES["templates"]

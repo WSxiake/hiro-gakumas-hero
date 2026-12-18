@@ -3231,6 +3231,7 @@ class HifCore:
         None  # 最近一次 _finals_retry 看到的本战结算页（只有这张页上的决定算数，免得报出上一次的原因）
     )
     RESULT_WORDS = ("突破", "敗退", "败退", "通过")  # 结算名单每行 / 突破线横幅上的字：整屏没有这些 = 不在结算页
+    RETRY_JEWEL = ("ジュエル",)
     RETRY_CONFIRM_WAIT = 15.0
     RETRY_CONFIRM_TAPS = 3
     retries_used: dict = {}  # {"free": n, "ticket": n}（进程内，复盘统计）  # noqa: RUF012
@@ -3318,7 +3319,9 @@ class HifCore:
         free_only：只许免费——确认框读出要用再挑戦チケット就点キャンセル、返回 None。
         require_cost：确认框上必须读到免费 / 券（花什么）才点确认；一直读不出就点キャンセル、返回 None（N.I.A，CodeRabbit #351：
         读不出花费时照点确认，ジュエル字样也没读出来的话就可能花钻）。"""
+        from hiro.vision.localify_text import recognition
         from hiro.vision.pages import retry_mentions_paid_currency
+        from hiro.vision.textnorm import contains
 
         self._retry_pending = None
         left = screen_retries_left(texts)
@@ -3372,7 +3375,11 @@ class HifCore:
                 logger.warning("%s 点再挑戦后出现通信エラー，这次不算再挑戦", label)
                 self._retry_comm_error = True  # 不是「决定不再挑戦」：恢复后同一页还要再判断
                 return None
-            if retry_mentions_paid_currency(words):
+            if (
+                any(contains(words, word) for word in self.RETRY_JEWEL)
+                or retry_mentions_paid_currency(words)
+                or ("マニー" in self.RETRY_JEWEL and any(w in words for w in ("金币", "金幣")))
+            ):
                 cancel = next((t for t in boxes if "キャンセル" in t.text), None)
                 if cancel is not None:
                     device.click(*cancel.rect.center)
@@ -3401,7 +3408,11 @@ class HifCore:
                 (t for t in boxes if any(button_text(t.text, w) for w in self.RETRY_CONFIRM) and t.rect.center.y > 600),
                 None,
             )
-            if hit is not None and not any("再挑戦確認" in t.text.replace(" ", "") for t in boxes):
+            if (
+                hit is not None
+                and recognition() is not None
+                and not any("再挑戦確認" in t.text.replace(" ", "") for t in boxes)
+            ):
                 hit = None
             if hit is None:
                 if clicks:

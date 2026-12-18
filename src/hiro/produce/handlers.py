@@ -130,8 +130,26 @@ def make_handlers(core) -> dict[str, Callable]:
         from hiro.runtime import finish
 
         area = _ongoing_box()
-        if not any(_in_ongoing_box(t, area) and _is_ongoing_text(t.text) for t in frame.texts):
-            return STAY
+
+        def ongoing(f):
+            return any(_in_ongoing_box(t, area) and _is_ongoing_text(t.text) for t in f.texts)
+
+        if not ongoing(frame):
+            seen = getattr(rt, "_settled_at", None)
+            if seen is None or not 0 <= rt.clock() - seen <= 120:
+                return STAY
+            from hiro.runtime import nav
+
+            if frame.has_dialog or not nav.at_home(frame):
+                return STAY
+            fresh = rt.screen.shot()
+            if fresh.has_dialog or not nav.at_home(fresh) or ongoing(fresh):
+                return STAY
+            rt._settled_at = None
+            logger.info("已确认培育结算，连续两帧回到首页，结束本局")
+            finish._farm_result(rt)
+            return finish.END
+        rt._settled_at = None
         gate["exam_done"] = False
         forget_resume(hit)
         left_action_select()

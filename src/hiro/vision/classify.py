@@ -329,6 +329,15 @@ def classify_scene(img) -> PageHit:
             "PRODUCE_LOG", "page_ocr"
         )  # H.I.F 的 P 道具选择页上面已判过；到这里多半是行动记录（「Pアイテム…を獲得」）
     if scene in (None, "IDLE"):
+        from hiro.vision.localify_text import recognition
+
+        # 鼠标停在被选中项上时按钮会高亮，选项像素判据会把最上面那块当描述框剥掉、只数到 2 个
+        # （12-12 实机「初」追い込み三选一：判成 commu、点台词框不动）；三条「〜を重点的に」带齐三种属性已经够确认这一页，不再要求正好 3 个按钮
+        if recognition() is not None and option_buttons(img) >= 2:
+            from hiro.vision.action import _oikomi_options
+
+            if {option.attr for option in _oikomi_options(img)} == {"vo", "da", "vi"}:
+                return PageHit("ACTION_SELECT", "page_ocr")
         if (selecting := selecting_dialog(img)) is not None:
             return PageHit(selecting, "pixel")
         if (hit := classify_page(img)) is not None:  # 模板认不出的 H.I.F 页面（弹窗、获得演出、考前说明、定制、菜单…）

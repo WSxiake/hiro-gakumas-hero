@@ -382,12 +382,12 @@ def _tap_change2_confirm(img, event: bool) -> bool:
     """点阶段 2 的「チェンジ」。授業样式按模板固定位置（右下）找；事件样式在底部整行找（居中，x≈248 处的图标）。返回是否点了。"""
     from hiro.runtime import nav
     from hiro.runtime.frame import Frame
-    from hiro.vision.ui_templates import tpl
+    from hiro.vision.ui_templates import tap, tpl
 
     if not event:
-        hit = nav.find(Frame(img, 0), "InProduce.DialogCardChange2.ButtonConfirm")
-        if hit is None:
-            return False
+        return tap("InProduce.DialogCardChange2.ButtonConfirm", img, device.click)
+    hit = nav.localized_template(Frame(img, 0), "InProduce.DialogCardChange2.ButtonConfirm")
+    if hit is not None and 300 <= hit.center[0] <= 440:
         device.click(*hit.center)
         return True
     hits = tpl("InProduce.DialogCardChange2.ButtonConfirm").find_all(img, region=CHANGE2_BUTTON_ROW)
@@ -534,16 +534,12 @@ def change_stage2(self, index: int = 0, card_id: str | None = None, cancel: bool
     相談里它只退回上一层。所以 cancel=True 可能让主循环在「阶段 1 → 阶段 2 取消」之间打转：调用方需要限次，超过后改为按决策
     换一张非保护卡（或停下报警）。calib 帧 stage2-cancel 会记录取消后的第一帧，用来确认。
     """
-    from hiro.runtime import nav
-    from hiro.runtime.frame import Frame
     from hiro.vision.deck import read_card_dialog
-
-    def on_stage2(image):
-        return nav.find(Frame(image, 0), "InProduce.DialogCardChange2.Title") is not None
+    from hiro.vision.ui_templates import tpl
 
     global LAST_CHANGED, LAST_MISSING
     LAST_CHANGED = LAST_MISSING = None
-    if not _poll(on_stage2, CHANGE_STAGE_TIMEOUT):
+    if not _poll(lambda img: tpl("InProduce.DialogCardChange2.Title").exists(img), CHANGE_STAGE_TIMEOUT):
         logger.warning("换卡阶段 2：画面不在阶段 2（阶段 1 未完成？），交回主循环")
         return False
     run = _change_run()
@@ -735,7 +731,7 @@ def change_stage2(self, index: int = 0, card_id: str | None = None, cancel: bool
         elif _tap_change2_confirm(img, layout["event"]):
             logger.info("换卡阶段 2：已点「チェンジ」")
             gone = 0
-        elif on_stage2(img):
+        elif tpl("InProduce.DialogCardChange2.Title").exists(img):
             gone = 0  # 还在阶段 2、确认框还没弹出来：接着等（第二十局 03:21：这里曾被当成完成，确认框晚弹出没人点）
         else:
             gone += 1
