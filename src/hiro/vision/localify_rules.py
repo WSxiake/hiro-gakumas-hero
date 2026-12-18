@@ -1,5 +1,6 @@
 """DMM Localify 文字适配，保留原始 OCR 坐标和置信度。"""
 
+import itertools
 import json
 import re
 import unicodedata
@@ -88,6 +89,30 @@ OCR_GLYPHS = str.maketrans(
         "縮": "缩",
     }
 )
+
+
+def _join_memory_timing(rows, rule, offset):
+    """回忆详情的时机标签偶尔被 OCR 拆开，只拼接相邻且完整命中词典的片段。"""
+    parts = sorted(
+        (
+            (b[0], i, key(t), score, b)
+            for i, (t, score, b) in enumerate(rows)
+            if inside(rule["region"], (b[0] + b[2]) // 2, (b[1] + b[3]) // 2 + offset)
+        )
+    )
+    if not 2 <= len(parts) <= 4:
+        return rows
+    boxes = [p[4] for p in parts]
+    if any(abs(a[1] + a[3] - b[1] - b[3]) > 20 or not -5 <= b[0] - a[2] <= 32 for a, b in itertools.pairwise(boxes)):
+        return rows
+    token = "".join(p[2] for p in parts)
+    if token not in rule["terms"]:
+        return rows
+    rect = (boxes[0][0], min(b[1] for b in boxes), boxes[-1][2], max(b[3] for b in boxes))
+    merged = (token, min(p[3] for p in parts), rect)
+    indices = {p[1] for p in parts}
+    first = min(indices)
+    return [merged if i == first else row for i, row in enumerate(rows) if i == first or i not in indices]
 
 
 def key(text):
@@ -230,6 +255,9 @@ class Recognition:
                 for name in rule.get("requires", ())
             ):
                 scoped.append(rule)
+        for rule in scoped:
+            if "memory_skill_title" in rule.get("requires", ()):
+                translated = _join_memory_timing(translated, rule, y_offset)
         filter_open = any(
             self._matches("filter_title", text, (x1 + x2) // 2, (y1 + y2) // 2 + y_offset)
             for text, _, (x1, y1, x2, y2) in translated

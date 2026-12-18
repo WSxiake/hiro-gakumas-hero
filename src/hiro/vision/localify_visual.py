@@ -1,9 +1,10 @@
 """Localify 的位置、颜色和本机模板补识别。只补标签，不执行操作。"""
 
 import itertools
+import logging
 import os
 import re
-from contextlib import suppress
+import weakref
 from functools import lru_cache
 from pathlib import Path
 
@@ -20,13 +21,14 @@ _ACTION_LABELS = {
 _LEARN_SIZE = dict.fromkeys(_ACTION_LABELS, (80, 80))
 _LEARN_SIZE.update(sg_teacher=(60, 54), sg_menu=(132, 22), keep_arrow=(46, 40), nia_select_cn=(108, 28))
 _pending = {}
+_log = logging.getLogger(__name__)
 
 
 def _learn_dir():
     return hiro_home() / "plugin-data" / "localify-recognition" / "visual-v1"
 
 
-def _remember(name, tile):
+def _remember(name, tile, frame):
     import tempfile
     import time
 
@@ -39,16 +41,17 @@ def _remember(name, tile):
     now = time.monotonic()
     previous = _pending.get(name)
     if previous is None or now - previous[0] > 15:
-        _pending[name] = (now, tile.copy())
+        _pending[name] = (now, tile.copy(), weakref.ref(frame))
         return
-    if now - previous[0] < 0.25:
+    if previous[2]() is frame or now - previous[0] < 0.25:
         return
     _pending.pop(name, None)
     if cv2.matchTemplate(tile, previous[1], cv2.TM_CCOEFF_NORMED)[0, 0] < 0.96:
         return
     folder = _learn_dir()
     target = folder / (name + ".png")
-    if target.exists():
+    # 仅修复本机学习目录中的坏缓存，保留有效模板及插件自带文件。
+    if target.exists() and _decode(target, name) is not None:
         return
     ok, data = cv2.imencode(".png", tile)
     if not ok:
@@ -63,9 +66,10 @@ def _remember(name, tile):
             tmp.unlink(missing_ok=True)
             raise
     try:
-        if not target.exists():
+        if not target.exists() or _decode(target, name) is None:
             tmp.replace(target)
             image_template.cache_clear()
+            _log.debug("Localify 已更新本地图块 %s", name)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -95,17 +99,17 @@ def _learn(image, rows):
                 ("自定义菜单", "カスタマイズメニュー", "自定丈菜単"), (245, menu[1] - 18, 475, menu[1] + 18)
             )
             if menu_ok or has(("特別指導", "特别指导"), (34, 24, 181, 72)):
-                _remember("sg_teacher", image[73:127, 81:141])
+                _remember("sg_teacher", image[73:127, 81:141], image)
             if menu_ok:
-                _remember("sg_menu", image[menu[1] - 11 : menu[1] + 11, 294:426])
+                _remember("sg_menu", image[menu[1] - 11 : menu[1] + 11, 294:426], image)
     if has(("保留", "残す"), (335, 1125, 440, 1195)) and _drink_panel(image) and drink_layout(image):
-        _remember("keep_arrow", image[1140:1180, 249:295])
+        _remember("keep_arrow", image[1140:1180, 249:295], image)
     if (
         has(("选择试镜", "洗怪式鏡", "オーディションを選択してください"), (265, 555, 455, 650))
         and _audition_panel(image)
-        and sum(bool(re.search(r"\d以上", key(t))) for t, _, b in rows if b[1] > 690) >= 2
+        and _tiers(rows) >= 2
     ):
-        _remember("nia_select_cn", image[583:611, 306:414])
+        _remember("nia_select_cn", image[583:611, 306:414], image)
     if not has(("P手帳", "P手账", "P手縣"), (575, 610, 715, 740)) and not has(
         ("请选择行动", "行動を選択してください", "请选择行動"), (160, 790, 560, 925)
     ):
@@ -118,22 +122,29 @@ def _learn(image, rows):
             if key(t) not in words or not _light(image, (x - 60, 1062, 120, 37)):
                 continue
             if _coverage(image, (x - 40, 955, 80, 80), (0, 90, 130), (179, 255, 255)) > 0.58:
-                _remember(name, image[955:1035, x - 40 : x + 40])
+                _remember(name, image[955:1035, x - 40 : x + 40], image)
 
 
 @lru_cache(maxsize=64)
 def image_template(name):
-    import cv2
-    import numpy as np
-
     if name.startswith("InProduce."):
         from hiro.vision.ui_templates import PACK
 
         path = PACK / (name + ".png")
     else:
         path = hiro_home() / "plugins" / "localify-recognition" / "visual" / (name + ".png")
-        if not path.is_file() and name in _LEARN_SIZE:
+        if name in _LEARN_SIZE:
+            packaged = _decode(path, name)
+            if packaged is not None:
+                return packaged
             path = _learn_dir() / (name + ".png")
+    return _decode(path, name)
+
+
+def _decode(path, name):
+    import cv2
+    import numpy as np
+
     if not path.is_file():
         return None
     try:
@@ -414,8 +425,10 @@ def visual_boxes(image, rows):
     if image is None or getattr(image, "ndim", 0) != 3 or image.shape[2] != 3:
         return rows
     # 在补充任何视觉标签之前，只从 OCR 输入学习，避免模板自我强化。
-    with suppress(OSError):
+    try:
         _learn(image, rows)
+    except OSError:
+        _log.debug("Localify 学习目录读写失败，继续识别")
     if image.shape[:2] == (280, 720):
         labels = {"営業", "おでかけ", "相談", "差し入れ", "授業", "特別指導", "活動支給", "休む"}
         for label, x, y in action_icons(image):
@@ -425,6 +438,19 @@ def visual_boxes(image, rows):
                 add_label(rows, label, x, y)
         return rows
     if image.shape[:2] != (1280, 720):
+        return rows
+    checks = drink_layout(image)
+    if checks:
+        y = checks[0][0]
+        add_label(rows, "受け取ったドリンク", 135, y - 100)
+        add_label(rows, "手持ちのドリンク", 135, y + 109)
+        add_label(rows, "残す", 380, 1159)
+        add_label(rows, "Pドリンク所持上限", 165, 218)
+        if not any("あと" in t and "選択" in t for t, _, _ in rows):
+            left = len(checks) - 1 - sum(on for _, on in checks)
+            if left >= 0:
+                add_label(rows, f"あと{left}個選択", 360, 1209)
+        _log.debug("Localify 饮料弹窗通过布局验证，勾选框数 %d", len(checks))
         return rows
     if locate(image, "support_cn_title", (24, 310, 285, 430), 0.83) and locate(
         image, "support_cn_cancel", (155, 1110, 312, 1210), 0.80
@@ -472,18 +498,6 @@ def visual_boxes(image, rows):
         add_label(rows, "アイテム", 421, 926)
     nia_boxes(image, rows)
     guidance_boxes(image, rows)
-    checks = drink_layout(image)
-    if checks:
-        y = checks[0][0]
-        add_label(rows, "受け取ったドリンク", 135, y - 100)
-        add_label(rows, "手持ちのドリンク", 135, y + 109)
-        add_label(rows, "残す", 380, 1159)
-        add_label(rows, "Pドリンク所持上限", 165, 218)
-        if not any("あと" in t and "選択" in t for t, _, _ in rows):
-            left = len(checks) - 1 - sum(on for _, on in checks)
-            if left >= 0:
-                add_label(rows, f"あと{left}個選択", 360, 1209)
-        return rows
     if locate(image, "diary", (560, 585, 712, 740)):
         return rows
     if not orange_button(image):
@@ -491,6 +505,8 @@ def visual_boxes(image, rows):
     if not locate(image, "cross", (80, 1100, 180, 1220)) or not locate(image, "tick", (370, 1100, 466, 1220)):
         return rows
     # 标题相同的卡片跳过、再挑战等确认不能共用剧情规则。
+    if any(re.search("再挑[战戦]|消耗|消費|ジュエル|宝石|钻石|購入|购买|AP不足", key(t)) for t, _, _ in rows):
+        return rows
     if locate(image, "story", (32, 965, 235, 1100), 0.79) and locate(image, "story_title", (30, 883, 235, 996), 0.80):
         add_label(rows, "スキップ確認", 119, 937)
         add_label(rows, "キャンセル", 240, 1159)
@@ -505,9 +521,30 @@ def visual_boxes(image, rows):
     return rows
 
 
+def _passed(labels):
+    # 「不」和「合格」可能是两个独立框，负面证据优先。
+    heading = [(key(t), score) for t, score, x, y in labels if x < 235 and 95 < y < 220]
+    return any(t == "合格" and score >= 0.85 for t, score in heading) and not any(
+        "不" in t or "敗退" in t or "败退" in t for t, _ in heading
+    )
+
+
+def _tiers(rows):
+    # 同一行的重复 OCR 框不算两档。
+    return len(
+        {
+            i
+            for t, score, b in rows
+            if score >= 0.75 and 245 < (b[0] + b[2]) // 2 < 475 and re.search(r"\d以上", key(t))
+            for i, y in enumerate((820, 938))
+            if abs((b[1] + b[3]) // 2 - y) < 44
+        }
+    )
+
+
 def nia_boxes(image, rows):
     # 试镜结果：底部中文按钮偶尔被拆成「下一」「步」。
-    if any("合格" in t and "不合格" not in t and b[0] < 210 and 95 < b[1] < 200 for t, _, b in rows) and any(
+    if _passed((t, score, (b[0] + b[2]) // 2, (b[1] + b[3]) // 2) for t, score, b in rows) and any(
         "再挑戦" in t and b[0] < 210 and b[1] > 1050 for t, _, b in rows
     ):
         parts = sorted(
@@ -517,15 +554,20 @@ def nia_boxes(image, rows):
             not any(t == "次へ" for _, t in parts) and locate(image, "nia_rank_next_cn", (295, 1080, 469, 1190), 0.88)
         ):
             add_label(rows, "次へ", 380, 1132)
-    schedule = any(t == "スケジュール" and b[1] > 1060 for t, _, b in rows)
-    tiers = sum(1 for t, _, b in rows if b[1] > 690 and re.search(r"\d以上", key(t)))
+    schedule = any(key(t) in ("スケジュール", "日程") and b[1] > 1060 for t, _, b in rows)
+    tiers = _tiers(rows)
     prompt = "オーディションを選択してください"
     anchored = not schedule and tiers >= 2 and _audition_panel(image)
+    if anchored:
+        _log.debug("Localify 试镜三档色带及两行门槛已验证")
     if anchored or (not schedule and tiers >= 2 and locate(image, "nia_select_cn", (270, 540, 450, 660), 0.82)):
         add_label(rows, prompt, 360, 597)
     for i, (text, score, b) in enumerate(rows):
         t = key(text).translate(str.maketrans("選択試鏡無條終獎勵薦數開始", "选择试镜无条终奖励荐数开始"))
         y = (b[1] + b[3]) // 2
+        # RapidOCR 将「试镜」读成「式鏡」，仅在日程表的活动栏内纠正。
+        if schedule and 280 < y < 1050 and 270 < (b[0] + b[2]) // 2 < 650:
+            t = t.replace("式镜", "试镜")
         stage = re.fullmatch(r"(1次|2次|最终)试镜", t)
         label = None
         if stage:
@@ -567,10 +609,7 @@ def visual_template(frame, name):
         pos = locate(frame.img, "nia_rank_next_cn", (295, 1080, 469, 1190), 0.88)
         if (
             pos
-            and any(
-                "合格" in t.text and "不合格" not in t.text and t.rect.center.x < 235 and 95 < t.rect.center.y < 220
-                for t in frame.texts
-            )
+            and _passed((t.text, t.conf, t.rect.center.x, t.rect.center.y) for t in frame.texts)
             and sum(
                 t.text.lower() in {"1st", "2nd", "3rd", "4th", "5th", "6th"} and t.rect.center.x < 185
                 for t in frame.texts

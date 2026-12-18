@@ -234,3 +234,14 @@ def test_retry_blocks_currency_even_with_ticket(monkeypatch, currency):
     assert core._click_retry("nia-mid2", btn, [], require_cost=True) is None
     assert (500, 1160) not in clicks
     assert (210, 1160) in clicks
+
+
+@pytest.mark.parametrize("case", ["start", "mid", "wrong_page", "different_line", "far"])
+def test_memory_timing_fragments(case):
+    a, b = ("通过期中考试/", "1次试镜后获得") if case == "mid" else ("开始时", "获得")
+    labels = [(a, 400, 198), (b, 550 if case == "far" else 420, 215 if case == "different_line" else 198)]
+    if case != "wrong_page":
+        labels.append(("可获得技能卡", 120, 190))
+    _, frame = localized_frame(*labels)
+    hits = [t.text for t in frame.texts if "に獲得" in t.text]
+    assert hits == {"start": ["開始時に獲得"], "mid": ["中間試験/1次オーディション後に獲得"]}.get(case, [])

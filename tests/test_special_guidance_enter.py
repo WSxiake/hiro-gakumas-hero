@@ -1,14 +1,8 @@
 """特別指導入口：DMM 页面切换慢，两下各等 2.5s 就判「没进去」（dmm2 选拔第 19 天，其实已在定制页，之后空等停机）。
 两下之后不再点，多等一个 ENTER_TIMEOUT 看按钮下方的「特別指導」标签是否消失。"""
 
-import importlib.util as _iu
-
 import numpy as np
 import pytest
-
-pytestmark = pytest.mark.skipif(
-    _iu.find_spec("kotonebot") is None or _iu.find_spec("kaa") is None, reason="要装 KAA / kotonebot"
-)
 
 
 def _enter(gone_at: float):
@@ -91,6 +85,7 @@ def test_name_in_keeps_real_kanji_one():
     assert not sg._name_in([("一番星を目指して", 1.0, (200, 170, 400, 200))], "二番星を目指して", region)
 
 
+@pytest.mark.synthetic
 def test_selected_not_confirmed_gets_one_more_tap():
     """两下里丢了一下：画面停在已选中、浮出说明（「…カスタマイズできます」）→ 再点一下确认。"""
     from hiro.produce import special_guidance as sg
@@ -217,6 +212,7 @@ NAME_BOX = [("願いの力+", 0.95, (195, 175, 340, 210))]
 OTHER_BOX = [("カスタマイズメニュー", 0.95, (255, 455, 465, 480))]
 
 
+@pytest.mark.synthetic
 def test_menu_name_rechecks_until_drawn(monkeypatch, tmp_path):
     """N255（12-06 Windows 第 35 张）：进菜单页第一帧卡名还没画出来，只核一次就判「不是 願いの力」退回一览；再看几帧对上就继续。"""
     from hiro.produce import ops
@@ -228,6 +224,7 @@ def test_menu_name_rechecks_until_drawn(monkeypatch, tmp_path):
     assert not list(tmp_path.rglob("*.jpg"))
 
 
+@pytest.mark.synthetic
 def test_menu_name_mismatch_keeps_frame(monkeypatch, tmp_path):
     """真不对（几帧都读不到）：仍判失败，并把菜单页那帧存下来（calib 没开也存）。"""
     from hiro.produce import ops
