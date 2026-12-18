@@ -359,6 +359,16 @@ def classify_scene(img) -> PageHit:
         return PageHit(fb, "pixel")
     if at_commu(img):
         return PageHit("commu", "template", "outside")
+    from hiro.vision.localify_text import recognition
+
+    if recognition() is not None and getattr(img, "shape", None) == (1280, 720, 3):
+        from hiro.vision.localify_visual import visual_boxes
+
+        labels = {text for text, _, _ in visual_boxes(img, [])}
+        if "TAPで次へ" in labels:
+            return PageHit("TRANSITION", "localify_result", "produce")
+        if {"スキップ確認", "キャンセル", "決定"} <= labels:
+            return PageHit("DIALOG", "localify_story")
     return UNKNOWN
 
 

@@ -613,12 +613,22 @@ def ocr_boxes(
     img: MatLike, *, scale: float = 3.0, languages=("ja-JP", "en-US")
 ) -> list[tuple[str, float, tuple[int, int, int, int]]]:
     """返回用于页面匹配的 OCR 文本、置信度和原图坐标。"""
-    from hiro.vision.localify_text import translated_boxes
+    from hiro.vision.localify_text import recognition, translated_boxes
 
-    return translated_boxes(
-        _raw_ocr_boxes(img, scale=scale, languages=languages),
-        full_screen=img is not None and img.shape[:2] == (1280, 720),
-    )
+    full = img is not None and img.shape[:2] == (1280, 720)
+    visual = None
+    if img is not None and (full or img.shape[:2] == (280, 720)) and recognition() is not None:
+        from hiro.vision.localify_visual import visual_boxes
+
+        visual = visual_boxes
+    try:
+        raw = _raw_ocr_boxes(img, scale=scale, languages=languages)
+    except (OSError, RuntimeError):
+        if visual is not None and (labels := visual(img, [])):
+            return labels
+        raise
+    rows = translated_boxes(raw, full_screen=full)
+    return visual(img, list(rows)) if visual is not None else rows
 
 
 def _raw_ocr_boxes(

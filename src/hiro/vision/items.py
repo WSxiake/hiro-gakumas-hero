@@ -411,7 +411,14 @@ def read_pdrink_max(img: MatLike) -> dict | None:
     import re
 
     from hiro import master
+    from hiro.vision.localify_text import recognition
     from hiro.vision.ocr import ocr_boxes
+
+    if recognition() is not None:
+        from hiro.vision.localify_visual import visual_drinks
+
+        if (result := visual_drinks(img)) is not None:
+            return result
 
     boxes = [
         (t.replace(" ", ""), b) for t, _, b in ocr_boxes(img)

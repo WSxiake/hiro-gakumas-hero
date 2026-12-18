@@ -263,6 +263,10 @@ class Recognition:
         )
 
     def template(self, frame, name):
+        from hiro.vision.localify_visual import visual_template
+
+        if (visual := visual_template(frame, name)) is not None:
+            return visual
         rule = RULES["templates"].get(name)
         if rule is None:
             return None
@@ -292,7 +296,14 @@ class Recognition:
         return hit if cv2.countNonZero(mask) > mask.size * 0.45 else None
 
     def has_template(self, name):
-        return name in RULES["templates"]
+        return name in RULES["templates"] or name in (
+            "Produce.LogoNia",
+            "Common.ButtonNext",
+            "InProduce.TextExamRankLargeFirst",
+            "InProduce.TextPDrinkMax",
+            "InProduce.TextPDiary",
+            "Common.ButtonClose",
+        )
 
     def point(self, name):
         return tuple(RULES["points"][name])

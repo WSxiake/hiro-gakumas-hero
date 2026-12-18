@@ -9,3 +9,5 @@ python export_card_names.py --master "路径/hiro-console/master" --master-trans
 ```
 
 生成的 `card-names.json` 放在插件清单旁。分享问题时可以提供页面类型与短文字片段，请留在本机的文件包括主数据库、汉化词表全量导出和对局资料。
+
+启用汉化后，在高置信度 OCR、布局与重复图块一致时，助手会在本机 `plugin-data/localify-recognition/visual-v1/` 保存最多 8 张固定控件切片。设置 `HIRO_LOCALIFY_LEARN=0` 可停止新采集。见[识别范围、缓存管理和待测清单](../../docs/localify-recognition.md)。
