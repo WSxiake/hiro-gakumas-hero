@@ -362,9 +362,13 @@ def classify_scene(img) -> PageHit:
     from hiro.vision.localify_text import recognition
 
     if recognition() is not None and getattr(img, "shape", None) == (1280, 720, 3):
-        from hiro.vision.localify_visual import visual_boxes
+        from hiro.vision.localify_visual import _header, _pair, _result_strip, visual_boxes
 
         labels = {text for text, _, _ in visual_boxes(img, [])}
+        if not labels and (_result_strip(img) or (_header(img, 938) and _pair(img))):
+            from hiro.vision.ocr import ocr_boxes
+
+            labels = {text for text, _, _ in ocr_boxes(img, scale=1.5)}
         if "TAPで次へ" in labels:
             return PageHit("TRANSITION", "localify_result", "produce")
         if {"スキップ確認", "キャンセル", "決定"} <= labels:

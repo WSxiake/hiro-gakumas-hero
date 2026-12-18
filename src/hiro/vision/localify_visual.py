@@ -185,11 +185,168 @@ def orange_button(image):
     return cv2.inRange(hsv, (4, 135, 195), (30, 255, 255)).mean() > 200
 
 
-def action_icons(band):
+def _action_shapes(band):
+    """720 宽的行动栏。只接受带白色图案、白底标签的完整圆角卡片。"""
+    import cv2
+
+    if band.shape != (280, 720, 3):
+        return []
+    hsv = cv2.cvtColor(band, cv2.COLOR_BGR2HSV)
     hits = []
+    for label, lo, hi in (("営業", 125, 142), ("おでかけ", 84, 95), ("相談", 71, 81), ("特別指導", 57, 68)):
+        mask = cv2.inRange(hsv, (lo, 70, 145), (hi, 255, 255))
+        for contour in cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+            x, y, w, h = cv2.boundingRect(contour)
+            if not (92 <= y <= 112 and 129 <= w <= 144 and 112 <= h <= 126):
+                continue
+            cx = x + w // 2
+            if _coverage(band, (cx - 57, y + h + 2, 114, 31), (0, 0, 221), (179, 45, 255)) < 0.58:
+                continue
+            if not 0.60 < mask[y : y + h, x : x + w].mean() / 255 < 0.96:
+                continue
+            if 0.08 < _coverage(band, (cx - 36, y + 21, 72, 72), (0, 0, 204), (179, 50, 255)) < 0.43:
+                hits.append((label, cx, y + h + 20))
+    return hits
+
+
+def _diary_shape(frame):
+    image = frame.img
+    # 手账封面随剧本变色，使用图案、色块和标签的相对位置。
+    for x, y in ((640, 664), (640, 682), (632, 664)):
+        if (
+            0.42 < _coverage(image, (x - 34, y - 29, 68, 58), (0, 66, 160), (179, 255, 255)) < 0.92
+            and _coverage(image, (x - 34, y - 29, 68, 58), (0, 0, 208), (179, 52, 255)) > 0.08
+            and _coverage(image, (x - 39, y + 41, 78, 25), (0, 0, 220), (179, 44, 255)) > 0.52
+        ):
+            return bool(action_icons(image[840:1120]))
+    # 浅色封面要求手账文字和可识别的行动图标同时存在。
+    return bool(_action_shapes(image[840:1120])) and _has(frame.boxes, (578, 614, 710, 755), "P手[账帳縣]", 0.65)
+
+
+def _has(rows, region, pattern, minimum=0.55):
+    x, y, right, bottom = region
+    return any(
+        score >= minimum
+        and x <= (a + c) // 2 <= right
+        and y <= (b + d) // 2 <= bottom
+        and re.fullmatch(pattern, key(text), re.I)
+        for text, score, (a, b, c, d) in rows
+    )
+
+
+def _header(image, y):
+    return _coverage(image, (416, y - 12, 180, 24), (10, 65, 178), (35, 255, 255)) > 0.80
+
+
+def _pair(image):
+    return _light(image, (104, 1131, 218, 52)) and _warm(image, (375, 1128, 230, 60))
+
+
+def _result_strip(image):
+    return (
+        _coverage(image, (200, 1125, 320, 48), (0, 0, 0), (179, 255, 100)) > 0.68
+        and _coverage(image, (292, 1127, 136, 40), (0, 0, 175), (179, 70, 255)) > 0.08
+    )
+
+
+def _anchored_dialog(image, rows):
+    # OCR 异体只允许在指定弹窗内组合出现。没有对应正文时不补确认。
+    if not _pair(image):
+        return
+
+    def has(region, pattern):
+        return _has(rows, region, pattern)
+
+    left = (145, 1120, 318, 1208)
+    right = (435, 1120, 625, 1208)
+    cancel = has(left, "取消|キャンセル")
+    ok = has(right, "确定|確定|硝定|決定")
+    if cancel and _header(image, 366) and has((40, 326, 300, 404), "排序[・·.]?(筛选|篩選|術迭)|ソート・フィルタ"):
+        if has((110, 998, 274, 1054), "排序|ソート") and _light(image, (415, 997, 190, 57)):
+            add_label(rows, "ソート・フィルタ", 130, 366)
+            add_label(rows, "キャンセル", 240, 1160)
+            add_label(rows, "フィルタ", 514, 1030)
+            if ok:
+                add_label(rows, "決定", 523, 1160)
+        return
+    if any(re.search("再挑|消耗|消費|ジュエル|宝石|钻石|購入|购买|AP不足", key(t)) for t, _, _ in rows):
+        return
+    if _header(image, 974) and has((35, 948, 260, 998), "通信(错误|錯誤|錯操|エラー)"):
+        if (
+            has((40, 1010, 440, 1095), "通信期间发生错误。?|通信期同麦生錯涙|通信中にエラーが発生しました。?")
+            and has(left, "返回[标標椋][题題]|タイトルへ")
+            and has(right, "重试|重試|重式|リトライ")
+        ):
+            add_label(rows, "通信エラー", 128, 973)
+            add_label(rows, "リトライ", 523, 1159)
+        return
+    if not cancel or not _header(image, 938):
+        return
+    title, body = (35, 905, 365, 969), (40, 984, 460, 1100)
+    if (
+        ok
+        and has(title, "跳过确认|跳過確認|跳寸硝込|スキップ確認")
+        and has(body, "未[读讀銕]的交流|未読のコミュ")
+        and has(body, r"是否跳过\??|是杏跳泣\?|スキップしますか\?")
+    ):
+        add_label(rows, "スキップ確認", 119, 937)
+        add_label(rows, "キャンセル", 240, 1159)
+        add_label(rows, "決定", 523, 1159)
+    elif (
+        has(title, "确认|確認|硝人")
+        and has(body, "体力[己已][满満滿].{0,10}不会生[效敷]。?")
+        and has(right, "选择|選擇|選択する|洗拝|洗梓")
+    ):
+        add_label(rows, "体力已满,回复效果不会生效。", 216, 1018)
+        add_label(rows, "キャンセル", 240, 1159)
+        add_label(rows, "選択する", 523, 1159)
+    elif (
+        has(title, "特别指导结束确认|特別指導終了確認|特別指尋黠束硝込")
+        and has(body, r"仍要(结束特别指导吗|結束特別指尋帖)\??")
+        and has(right, "结束|結束|桔束|終了する")
+    ):
+        add_label(rows, "特別指導終了確認", 184, 938)
+        add_label(rows, "終了する", 523, 1160)
+
+
+def _anchored_result(image, rows):
+    if not _result_strip(image) or not _has(rows, (230, 1100, 490, 1195), "点击继续|點擊繼續|点盂継銕?|TAPで次へ"):
+        return
+    if _has(rows, (145, 110, 575, 274), "最终培育评价|最終育成評価|最冬塔育坪併") or (
+        _has(rows, (100, 590, 300, 780), "结果|結果") and _has(rows, (320, 590, 560, 780), "不合格")
+    ):
+        add_label(rows, "TAPで次へ", 360, 1147)
+
+
+def _rank_first(image):
+    # NIA 横向排名条的首位金底、左上回合数、右侧 SKIP。按钮在两种窗口比例下有 14px 偏移。
+    if _coverage(image, (225, 5, 64, 38), (13, 62, 98), (34, 255, 255)) < 0.45:
+        return False
+    if _coverage(image, (15, 5, 96, 30), (0, 0, 100), (179, 70, 255)) < 0.65:
+        return False
+    # 同一行右半必须还能看到排名数字的浅色笔画。
+    if (
+        sum(
+            0.015 < _coverage(image, (x, 7, 44, 32), (0, 0, 165), (179, 75, 255)) < 0.53
+            for x in (365, 435, 505, 575, 645)
+        )
+        < 3
+    ):
+        return False
+    for y in (783, 797):
+        if (
+            _coverage(image, (633, y - 29, 60, 58), (0, 0, 155), (179, 46, 255)) > 0.68
+            and 0.07 < _coverage(image, (637, y - 22, 51, 49), (0, 0, 0), (179, 90, 130)) < 0.29
+        ):
+            return True
+    return False
+
+
+def action_icons(band):
+    hits = _action_shapes(band)
     for icon, label in (("special_action", "特別指導"), ("sales", "営業"), ("outing", "おでかけ"), ("consult", "相談")):
         point = locate(band, icon, (0, 78, 720, 212), 0.88)
-        if point:
+        if point and not any(abs(point[0] - cx) < 65 for _, cx, _ in hits):
             x, y = point
             hits.append((label, x, y + 83))
     gift = locate(band, "InProduce.ButtonIconGift", (0, 78, 720, 212))
@@ -368,7 +525,8 @@ def guidance_boxes(image, rows):
             920 <= y <= 1130
             and re.search(r"已(定制|自定[义義])", key(text))
             and (
-                locate(image, "sg_teacher", (45, 50, 175, 145), 0.80)
+                _guidance_panel(image)
+                or locate(image, "sg_teacher", (45, 50, 175, 145), 0.80)
                 or locate(image, "sg_menu", (265, 700, 455, 810), 0.80)
             )
         ):
@@ -452,6 +610,9 @@ def visual_boxes(image, rows):
                 add_label(rows, f"あと{left}個選択", 360, 1209)
         _log.debug("Localify 饮料弹窗通过布局验证，勾选框数 %d", len(checks))
         return rows
+    if rows:
+        _anchored_dialog(image, rows)
+        _anchored_result(image, rows)
     if locate(image, "support_cn_title", (24, 310, 285, 430), 0.83) and locate(
         image, "support_cn_cancel", (155, 1110, 312, 1210), 0.80
     ):
@@ -493,8 +654,14 @@ def visual_boxes(image, rows):
         any("獲得量" in t or "获得量" in t for t, _, _ in rows)
         and any("使" in t and 505 < b[0] < 600 and 920 < b[1] < 1030 for t, _, b in rows)
         and any("使" in t and 610 < b[0] < 690 and 920 < b[1] < 1030 for t, _, b in rows)
-        and locate(image, "boost_items_cn", (330, 860, 510, 992), 0.78)
+        and (
+            _has(rows, (330, 860, 510, 992), ".*(道具|アイテム)", 0.70)
+            or locate(image, "boost_items_cn", (330, 860, 510, 992), 0.78)
+        )
     ):
+        for i, (text, score, rect) in enumerate(rows):
+            if "获得量" in text and 835 < rect[1] < 995:
+                rows[i] = (text.replace("获得量", "獲得量"), score, rect)
         add_label(rows, "アイテム", 421, 926)
     nia_boxes(image, rows)
     guidance_boxes(image, rows)
@@ -505,7 +672,7 @@ def visual_boxes(image, rows):
     if not locate(image, "cross", (80, 1100, 180, 1220)) or not locate(image, "tick", (370, 1100, 466, 1220)):
         return rows
     # 标题相同的卡片跳过、再挑战等确认不能共用剧情规则。
-    if any(re.search("再挑[战戦]|消耗|消費|ジュエル|宝石|钻石|購入|购买|AP不足", key(t)) for t, _, _ in rows):
+    if any(re.search("再挑|消耗|消費|ジュエル|宝石|钻石|購入|购买|AP不足", key(t)) for t, _, _ in rows):
         return rows
     if locate(image, "story", (32, 965, 235, 1100), 0.79) and locate(image, "story_title", (30, 883, 235, 996), 0.80):
         add_label(rows, "スキップ確認", 119, 937)
@@ -550,7 +717,7 @@ def nia_boxes(image, rows):
         parts = sorted(
             (b[0], key(t)) for t, _, b in rows if 315 < (b[0] + b[2]) // 2 < 460 and 1095 < (b[1] + b[3]) // 2 < 1175
         )
-        if "".join(t for _, t in parts) == "下一步" or (
+        if ("".join(t for _, t in parts) in ("下一步", "下一歩") and _warm(image, (240, 1098, 240, 68))) or (
             not any(t == "次へ" for _, t in parts) and locate(image, "nia_rank_next_cn", (295, 1080, 469, 1190), 0.88)
         ):
             add_label(rows, "次へ", 380, 1132)
@@ -600,13 +767,23 @@ def visual_template(frame, name):
     if name == "Produce.LogoNia" and frame.img is not None:
         from hiro.vision.ocr import Box, Text
 
-        if locate(frame.img, "nia_scenario_word", (130, 350, 590, 500), 0.85) and locate(
-            frame.img, "nia_scenario_pro", (120, 780, 355, 1030), 0.82
+        if (
+            locate(frame.img, "nia_scenario_word", (130, 350, 590, 500), 0.85)
+            and locate(frame.img, "nia_scenario_pro", (120, 780, 355, 1030), 0.82)
+        ) or (
+            _has(frame.boxes, (120, 780, 355, 1030), "(プロ)?PRO|プロ", 0.8)
+            and _has(frame.boxes, (130, 350, 590, 500), "NEX?TIDOLAUDITION|N[.・]I[.・]A[.]?", 0.65)
         ):
             return Text("NIA", Box(200, 410, 525, 455), 0.90)
         return None
     if name == "Common.ButtonNext" and frame.img is not None:
         pos = locate(frame.img, "nia_rank_next_cn", (295, 1080, 469, 1190), 0.88)
+        if (
+            not pos
+            and _warm(frame.img, (240, 1098, 240, 68))
+            and _has(frame.boxes, (295, 1080, 469, 1190), "次へ|下一[步歩]")
+        ):
+            pos = (380, 1132)
         if (
             pos
             and _passed((t.text, t.conf, t.rect.center.x, t.rect.center.y) for t in frame.texts)
@@ -625,12 +802,10 @@ def visual_template(frame, name):
 
         img = frame.img
         if (
-            img is not None
-            and img.shape[:2] == (1280, 720)
-            and locate(img, "nia_skip", (596, 719, 720, 868), 0.84)
+            locate(img, "nia_skip", (596, 719, 720, 868), 0.84)
             and locate(img, "nia_first", (185, 0, 340, 80), 0.78)
             and locate(img, "nia_turns", (0, 0, 159, 66), 0.73)
-        ):
+        ) or _rank_first(img):
             return Text("1st", Box(224, 3, 292, 46), 0.9)
         return None
     if name in {"InProduce.TextPDiary", "InProduce.TextReviewCriteria", "InProduce.TextPDrinkMax"}:
@@ -641,9 +816,27 @@ def visual_template(frame, name):
         if name == "InProduce.TextPDrinkMax":
             if drink_layout(frame.img):
                 return Text("Pドリンク所持上限", Box(60, 190, 276, 233), 0.9)
-        elif locate(frame.img, "diary", (560, 585, 712, 740)) and action_icons(frame.img[840:1120]):
+        elif (locate(frame.img, "diary", (560, 585, 712, 740)) and action_icons(frame.img[840:1120])) or (
+            name == "InProduce.TextPDiary" and _diary_shape(frame)
+        ):
             return Text("P手帳", Box(590, 645, 688, 710), 0.9)
     if name == "Common.ButtonClose" and frame.img is not None:
+        if (
+            _light(frame.img, (245, 1130, 225, 60))
+            and not _pair(frame.img)
+            and _has(frame.boxes, (35, 365, 240, 813), "领取完成|領取完成|額取完成|受取完了|受け取り完了")
+            and (
+                _has(frame.boxes, (295, 1110, 455, 1210), "关闭|關閉|閉じる")
+                or (
+                    _has(frame.boxes, (222, 1110, 310, 1210), "×|X")
+                    and _has(frame.boxes, (295, 1110, 455, 1210), "美", 0.85)
+                    and _has(frame.boxes, (180, 460, 550, 940), ".*以下[礼禮]物。?")
+                )
+            )
+        ):
+            from hiro.vision.ocr import Box, Text
+
+            return Text("閉じる", Box(325, 1140, 400, 1180), 0.9)
         close = locate(frame.img, "close", (225, 1070, 316, 1210))
         if close and locate(frame.img, "completed", (35, 365, 240, 813)):
             from hiro.vision.ocr import Box, Text

@@ -206,3 +206,129 @@ def test_story_cannot_confirm_spending(cache, monkeypatch, warning):
     assert "決定" in {t for t, _, _ in visual.visual_boxes(img, [])}
     rows = [(warning, 0.95, (50, 990, 300, 1030))]
     assert "決定" not in {t for t, _, _ in visual.visual_boxes(img, rows)}
+
+
+@pytest.fixture
+def cold(monkeypatch):
+    monkeypatch.setattr(visual, "image_template", lambda _: None)
+    monkeypatch.setenv("HIRO_LOCALIFY_LEARN", "0")
+    return np.zeros((1280, 720, 3), np.uint8)
+
+
+def _frame(img, *tokens):
+    from hiro.runtime.frame import Frame
+    from hiro.vision.ocr import Box, Text
+
+    f = Frame(img, 0)
+    f.texts = [Text(t, Box(x - 10, y - 8, x + 10, y + 8), 0.95) for t, x, y in tokens]
+    return f
+
+
+@pytest.mark.parametrize(("hue", "label"), [(132, "営業"), (89, "おでかけ"), (76, "相談"), (64, "特別指導")])
+@pytest.mark.parametrize("top", [99, 109])
+def test_cold_action(cold, hue, label, top):
+    import cv2
+
+    band = cold[840:1120]
+    band[top : top + 119, 292:428] = cv2.cvtColor(np.uint8([[[hue, 160, 240]]]), cv2.COLOR_HSV2BGR)[0, 0]
+    band[top + 40 : top + 74, 344:376] = 255
+    assert not visual.action_icons(band)
+    band[top + 119 : top + 154, 292:428] = 255
+    assert [t for t, _, _ in visual.action_icons(band)] == [label]
+    cold[635:690, 606:674] = (50, 158, 250)
+    cold[650:670, 620:650] = 255
+    cold[705:730, 601:679] = 255
+    assert visual.visual_template(_frame(cold), "InProduce.TextPDiary")
+    cold[705:730] = 0
+    assert not visual.visual_template(_frame(cold), "InProduce.TextPDiary")
+
+
+@pytest.mark.parametrize(
+    ("title", "y", "body", "left", "right", "expected"),
+    [
+        ("通信錯操", 974, "通信期同麦生錯涙", "返回椋題", "重式", "リトライ"),
+        ("硝人", 938, "体力己満、回隻救果不会生敷。", "取消", "洗拝", "選択する"),
+        ("特別指尋黠束硝込", 938, "仍要結束特別指尋帖?", "取消", "桔束", "終了する"),
+        ("跳寸硝込", 938, "未銕的交流", "取消", "硝定", "決定"),
+        ("排序・術迭", 366, "排序", "取消", "硝定", "フィルタ"),
+    ],
+)
+def test_cold_dialog(cold, title, y, body, left, right, expected):
+    cold[y - 25 : y + 25, 40:680] = (20, 175, 255)
+    cold[1120:1200, 90:335] = 255
+    cold[1120:1200, 372:630] = (0, 100, 255)
+    cold[996:1056, 408:620] = 255
+    f = _frame(
+        cold, (title, 120, y), (body, 175, 1030), (left, 240, 1160), (right, 523, 1160), ("是杏跳泣?", 120, 1055)
+    )
+
+    def labels(rows):
+        return {t for t, _, _ in visual.visual_boxes(cold, rows)}
+
+    assert expected in labels(f.boxes)
+    assert expected not in labels(f.boxes[1:])
+    if y == 938:
+        assert expected not in labels(f.boxes + [("消耗重试券", 1.0, (60, 980, 200, 1010))])
+    cold[1120:1200, 372:630] = 120
+    assert expected not in labels(f.boxes)
+
+
+@pytest.mark.parametrize("title", ["最终培育评价", "不合格"])
+def test_cold_result(cold, title):
+    cold[1127:1167, 303:324] = 255
+    f = _frame(cold, (title, 360, 196 if title != "不合格" else 680), ("結果", 200, 680), ("点击继续", 360, 1146))
+    assert "TAPで次へ" in {t for t, _, _ in visual.visual_boxes(cold, f.boxes)}
+    assert not visual.visual_boxes(cold, f.boxes[1:])[2:]
+
+
+def test_cold_scenario(cold):
+    f = _frame(cold, ("NEXT IDOL AUDITION", 360, 400), ("PRO", 200, 880))
+    assert visual.visual_template(f, "Produce.LogoNia")
+    f.texts.pop()
+    assert not visual.visual_template(f, "Produce.LogoNia")
+
+
+def test_cold_boost(cold):
+    f = _frame(cold, ("获得量上升", 300, 930), ("道具", 425, 930), ("使用", 550, 960), ("使用", 650, 960))
+    from hiro.runtime.opening import _boost_panel_ready
+
+    labels = visual.visual_boxes(cold, f.boxes)
+    assert "アイテム" in {t for t, _, _ in labels}
+    assert _boost_panel_ready(_frame(cold, *[(t, b[0], b[1]) for t, _, b in labels]))
+    assert "アイテム" not in {t for t, _, _ in visual.visual_boxes(cold, f.boxes[:-1])}
+
+
+def test_cold_close(cold):
+    cold[1130:1190, 245:470] = 255
+    f = _frame(cold, ("领取完成", 124, 490), ("关闭", 381, 1160))
+    assert visual.visual_template(f, "Common.ButtonClose")
+    f.texts.pop(0)
+    assert not visual.visual_template(f, "Common.ButtonClose")
+
+
+def test_cold_rank(cold):
+    cold[5:43, 225:289] = (0, 190, 250)
+    cold[5:35, 15:111] = 180
+    for x in (365, 435, 505, 575, 645):
+        cold[10:26, x : x + 10] = 250
+    cold[768:826, 633:693] = 245
+    cold[785:805, 650:670] = 0
+    assert visual.visual_template(_frame(cold), "InProduce.TextExamRankLargeFirst")
+    cold[768:826] = 0
+    assert not visual.visual_template(_frame(cold), "InProduce.TextExamRankLargeFirst")
+
+
+def test_cold_rank_next(cold):
+    cold[1098:1166, 240:480] = (0, 100, 255)
+    f = _frame(cold, ("合格", 100, 150), ("下一歩", 380, 1132), ("1st", 70, 300), ("2nd", 70, 460))
+    assert visual.visual_template(f, "Common.ButtonNext")
+    f.texts.pop(0)
+    assert not visual.visual_template(f, "Common.ButtonNext")
+
+
+def test_cold_close_ocr_needs_body_and_cross(cold):
+    cold[1130:1190, 245:470] = 255
+    f = _frame(cold, ("額取完成", 124, 606), ("美", 381, 1160), ("×", 270, 1160), ("巳瓶取以下礼物。", 360, 685))
+    assert visual.visual_template(f, "Common.ButtonClose")
+    f.texts.pop()
+    assert not visual.visual_template(f, "Common.ButtonClose")
